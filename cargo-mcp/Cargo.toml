@@ -1,0 +1,23 @@
+[package]
+name = "cargo-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "MCP server for cargo operations"
+license = "MIT"
+
+[dependencies]
+cmd-mcp = { path = "../cmd-mcp" }
+rmcp = { workspace = true, features = ["default", "server", "macros", "transport-io", "transport-streamable-http-server"] }
+serde = { version = "1.0.219", features = ["derive"] }
+schemars = "1.2.1"
+tokio = { version = "1.48.0", features = ["full"] }
+anyhow = "1.0.102"
+clap = { version = "4.5", features = ["derive"] }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["default", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde_json = "1.0.140"
+tempfile = "3"
+
+[lints]
+workspace = true

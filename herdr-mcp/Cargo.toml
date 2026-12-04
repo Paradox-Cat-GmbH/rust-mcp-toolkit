@@ -1,0 +1,29 @@
+[package]
+name = "herdr-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "MCP wrapper for allowlisted Herdr worktree and pane commands"
+
+[dependencies]
+anyhow = "1.0.102"
+axum = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+cmd-mcp = { path = "../cmd-mcp" }
+rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
+serde_json = "1.0.140"
+tokio = { version = "1.48.0", features = ["macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+serde = "1.0.219"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3.27"
+
+[lints]
+# Preserve this package's unsafe-code prohibition at every crate root while
+# inheriting workspace lints; Cargo does not permit member-local overrides here.
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "git-support"
+version = "0.1.0"
+edition = "2024"
+description = "Shared host-aware Git repository identity parsing for the git-family MCP servers"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]

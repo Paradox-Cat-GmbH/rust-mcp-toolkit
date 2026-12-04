@@ -1,0 +1,885 @@
+#![cfg(unix)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "consolidated end-to-end scenarios are long by design"
+)]
+//! Black-box checks through the production MCP stdio binary and controlled fake native process boundary.
+
+#[path = "support/native_opencode.rs"]
+mod native_opencode;
+
+use rmcp as mcp_sdk;
+#[path = "../../cmd-mcp/tests/support/mcp_sdk.rs"]
+mod mcp_client;
+use native_opencode::{Harness, NativeCall};
+use rmcp::service::ServiceError;
+use rmcp::{
+    model::CallToolRequestParams,
+    service::{RoleClient, RunningService},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
+
+type Client = RunningService<RoleClient, ()>;
+
+const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct RawStdioClient {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl RawStdioClient {
+    async fn start(mut command: Command) -> Self {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().expect("spawn production MCP stdio binary");
+        let stdin = child.stdin.take().expect("production MCP stdin");
+        let stdout = child.stdout.take().expect("production MCP stdout");
+        let mut client = Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        };
+        let initialized = client
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-11-25",
+                    "capabilities":{},
+                    "clientInfo":{"name":"opencode-mcp-raw-e2e","version":"1"}
+                }),
+                MCP_REQUEST_TIMEOUT,
+            )
+            .await;
+        assert!(initialized.get("error").is_none(), "{initialized}");
+        assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
+        client.notify_initialized().await;
+        client
+    }
+
+    async fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_message(json!({
+            "jsonrpc":"2.0",
+            "id":id,
+            "method":method,
+            "params":params
+        }))
+        .await;
+
+        let mut line = String::new();
+        let bytes = tokio::time::timeout(timeout, self.stdout.read_line(&mut line))
+            .await
+            .expect("raw MCP response timeout")
+            .expect("read raw MCP response");
+        assert_ne!(bytes, 0, "production MCP stdio closed before responding");
+        let response: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("invalid raw MCP response: {error}"));
+        assert_eq!(response["id"], id);
+        response
+    }
+
+    async fn notify_initialized(&mut self) {
+        self.send_message(json!({
+            "jsonrpc":"2.0",
+            "method":"notifications/initialized"
+        }))
+        .await;
+    }
+
+    async fn send_message(&mut self, message: Value) {
+        let message = serde_json::to_vec(&message).expect("serialize MCP JSON-RPC message");
+        self.stdin
+            .write_all(&message)
+            .await
+            .expect("write MCP JSON-RPC message");
+        self.stdin
+            .write_all(b"\n")
+            .await
+            .expect("terminate MCP JSON-RPC message");
+        self.stdin
+            .flush()
+            .await
+            .expect("flush MCP JSON-RPC message");
+    }
+
+    async fn close(mut self) {
+        self.child
+            .start_kill()
+            .expect("stop production MCP stdio binary");
+        self.child
+            .wait()
+            .await
+            .expect("wait for production MCP binary");
+    }
+}
+
+async fn serve_stdio(mut command: Command) -> Client {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    tokio::time::timeout(MCP_REQUEST_TIMEOUT, mcp_client::stdio(command, ()))
+        .await
+        .expect("MCP initialization timeout")
+        .expect("start SDK client for production OpenCode server")
+}
+
+async fn start_mcp(
+    harness: &Harness,
+    timeout_seconds: Option<u64>,
+    native_environment: &[(&str, &str)],
+) -> Client {
+    let mut command = harness.mcp_command(timeout_seconds);
+    for (name, value) in native_environment {
+        command.env(name, value);
+    }
+    serve_stdio(command).await
+}
+
+fn response_value<T: Serialize>(result: Result<T, ServiceError>) -> Value {
+    match result {
+        Ok(result) => json!({"result": serde_json::to_value(result).unwrap()}),
+        Err(ServiceError::McpError(error)) => {
+            json!({"error": serde_json::to_value(error).unwrap()})
+        }
+        Err(error) => panic!("MCP transport failed: {error}"),
+    }
+}
+
+async fn list_tools(client: &Client) -> Value {
+    let result = tokio::time::timeout(
+        MCP_REQUEST_TIMEOUT,
+        client.peer().list_tools(Default::default()),
+    )
+    .await
+    .expect("MCP request response timeout");
+    response_value(result)
+}
+
+async fn call_arguments(client: &Client, arguments: Value) -> Value {
+    let result = tokio::time::timeout(
+        MCP_REQUEST_TIMEOUT,
+        client.peer().call_tool(
+            CallToolRequestParams::new("opencode_command").with_arguments(
+                arguments
+                    .as_object()
+                    .expect("MCP tool arguments are an object")
+                    .clone(),
+            ),
+        ),
+    )
+    .await
+    .expect("MCP request response timeout");
+    response_value(result)
+}
+
+async fn call_command(client: &Client, args: &[&str], cwd: Option<&Path>) -> Value {
+    let mut arguments = json!({"args":args});
+    if let Some(cwd) = cwd {
+        arguments["cwd"] = json!(cwd.to_string_lossy());
+    }
+    call_arguments(client, arguments).await
+}
+
+fn is_tool_error(response: &Value) -> bool {
+    response.get("error").is_some()
+        || response.pointer("/result/isError") == Some(&Value::Bool(true))
+}
+
+fn tool_text(response: &Value) -> String {
+    response["result"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_tool_success(response: &Value) -> String {
+    assert!(!is_tool_error(response), "tool call failed: {response}");
+    tool_text(response)
+}
+
+fn assert_tool_error(response: &Value, message: &str) -> String {
+    assert!(
+        is_tool_error(response),
+        "tool call unexpectedly succeeded: {response}"
+    );
+    let text = tool_text(response);
+    assert!(text.contains(message), "expected {message:?} in {text:?}");
+    text
+}
+
+fn assert_help_surface(help: &str) {
+    for allowed in [
+        "--help",
+        "session list",
+        "session export ID",
+        "--max-count",
+        "--sanitize",
+        "worktree create",
+        "omit --path",
+        "pane opencode --pane ROOT_PANE_ID",
+        "--prompt TASK",
+        "--launcher LAUNCHER",
+        "default `opencode`",
+        "opencode-` plus a nonempty ASCII suffix",
+        "--agent NAME",
+        "[A-Za-z0-9_-]+",
+        "name restriction is not executable trust",
+        "target host pane's PATH executable",
+        "--agent=-NAME",
+        "returns immediately",
+        "returned worktree directory",
+        "complete bounded command result",
+    ] {
+        assert!(help.contains(allowed), "help omitted {allowed:?}: {help}");
+    }
+    for retired in [
+        "active-sessions",
+        "session-tail",
+        "create-session",
+        "send-prompt",
+        "--session",
+        "--continue",
+        "--fork",
+        "--worktree",
+    ] {
+        assert!(!help.contains(retired), "help still advertises {retired:?}");
+    }
+    assert_worktree_precedes_worker_launch(help);
+    assert_read_only_surface(help);
+}
+
+fn assert_worktree_precedes_worker_launch(text: &str) {
+    let worktree = text
+        .find("worktree create")
+        .unwrap_or_else(|| panic!("help omits Herdr worktree creation guidance: {text}"));
+    let worker = text
+        .find("pane opencode")
+        .unwrap_or_else(|| panic!("help omits Herdr worker launch guidance: {text}"));
+    assert!(
+        worktree < worker,
+        "Herdr guidance must present worktree creation before worker launch: {text}"
+    );
+}
+
+fn assert_read_only_surface(text: &str) {
+    assert!(
+        !text.contains("--write"),
+        "surface still advertises --write: {text}"
+    );
+    assert!(
+        !mentions_word(text, "run"),
+        "surface still mentions run: {text}"
+    );
+}
+
+fn mentions_word(text: &str, word: &str) -> bool {
+    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '-'))
+        .any(|token| token == word)
+}
+
+fn assert_native_calls(calls: &[NativeCall], expected_args: &[&[&str]]) {
+    assert_eq!(
+        calls.len(),
+        expected_args.len(),
+        "unexpected native invocations: {calls:?}"
+    );
+    for (call, expected) in calls.iter().zip(expected_args) {
+        assert_eq!(
+            call.args,
+            expected
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(call.marker, "inherited-from-mcp");
+        assert_eq!(call.password, "native-environment-secret");
+    }
+}
+
+fn synthetic_history_export() -> String {
+    let mut export = String::from("BEGIN_EXPORT\nall native session data\n");
+    let history_record = "λ conversation turn ".repeat(256);
+    for _ in 0..256 {
+        export.push_str("history-entry: ");
+        export.push_str(&history_record);
+        export.push('\n');
+    }
+    export.push_str("END_EXPORT\n");
+    assert!(
+        export.len() > 1024 * 1024,
+        "export should span session history"
+    );
+    assert!(export.len() < cmd_mcp::OUTPUT_LIMIT);
+    export
+}
+
+fn command_stdout(text: &str) -> &str {
+    text.strip_prefix("exit_code: 0\n\nstdout:\n")
+        .expect("successful command result has a plain stdout section")
+}
+
+// Requirement: (DISPATCH-001) | specs/opencode-mcp/spec.md#requirement-dispatch-001-controller-driven-mcp-boundary
+// MCP starts without launching native work and exposes one fixed command tool.
+// Scenario: (DISPATCH-001-c) | specs/opencode-mcp/spec.md#scenario-mcp-publishes-one-native-command-tool
+// Tool listing exposes only the args/cwd schema and the actual native command grammar.
+// Scenario: (DISPATCH-001-d) | specs/opencode-mcp/spec.md#scenario-tool-guidance-delegates-worktree-and-worker-launch-to-herdr
+// Tool and offline help guide callers to Herdr worktree/worker commands, returned-directory cwd, safe launcher forms, PATH trust, and agent syntax.
+// Requirement: (DISPATCH-008) | specs/opencode-mcp/spec.md#requirement-dispatch-008-no-client-orchestration-or-custom-persistence
+// Startup does not create background work or dispatcher-owned state.
+// Scenario: (DISPATCH-008-a) | specs/opencode-mcp/spec.md#scenario-autonomous-watcher-is-replaced-rather-than-paired
+// No native process or watcher starts until a supported command is explicitly called.
+// Scenario: (DISPATCH-008-c) | specs/opencode-mcp/spec.md#scenario-dispatcher-creates-no-persistent-state-or-controller-directory
+// Startup and help leave the isolated home and data directories untouched.
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Startup has only the bounded command timeout control.
+// Scenario: (DISPATCH-011-d) | specs/opencode-mcp/spec.md#scenario-startup-has-only-a-timeout-control
+// Startup help describes the timeout option and has no write, server, or password configuration.
+// Requirement: (TRANS-001) | specs/transport/spec.md#requirement-trans-001-stdio-default-transport
+// The production OpenCode MCP binary serves its default transport over standard streams.
+// Scenario: (TRANS-001-a) | specs/transport/spec.md#scenario-a-server-started-without-bind-serves-over-stdio
+// A client initializes and discovers the tool over stdio without any bind option.
+// Proves: startup/help publish one bounded read-only tool with ordered Herdr worktree/worker handoff, returned-directory cwd, the default and safe launcher forms, an explicit PATH executable trust caveat, and agent guidance, while leaving the complete isolated fixture unchanged.
+// Flow: snapshot the complete disposable fixture, run production startup help with no native executable, compare the fixture, initialize/list tools over stdio, request root and nested help, assert allowed commands, worktree-before-worker guidance, returned-directory cwd, exact/default and safe-suffix launcher syntax with the PATH trust caveat, optional agent syntax and leading-hyphen form, schema/startup options, and zero native log/state, close the server, compare the complete fixture again, and discard it.
+#[tokio::test]
+async fn startup_help_and_tool_schema_are_offline() {
+    let harness = Harness::new(false);
+    let fixture_before = harness.snapshot_fixture();
+    let startup_help = harness.run_mcp_cli(&["--help"]);
+    assert!(startup_help.status.success());
+    let startup_help = String::from_utf8_lossy(&startup_help.stdout);
+    assert_eq!(
+        harness.snapshot_fixture(),
+        fixture_before,
+        "startup help must leave the complete isolated fixture unchanged"
+    );
+    assert_read_only_surface(&startup_help);
+    assert!(startup_help.contains("--timeout-seconds"));
+    assert!(startup_help.contains("default: 300"));
+    assert!(!startup_help.contains("--server"));
+    assert!(!startup_help.contains("OPENCODE_PASSWORD"));
+
+    let mut client = serve_stdio(harness.mcp_command(None)).await;
+    let peer_info = serde_json::to_value(client.peer_info()).expect("serialize MCP peer info");
+    assert!(peer_info.pointer("/capabilities/tools").is_some());
+    assert!(peer_info.to_string().contains("opencode-mcp"));
+
+    let response = list_tools(&client).await;
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "opencode_command");
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["args"]));
+    assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["cwd"]["type"],
+        "string"
+    );
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["args"]["maxItems"],
+        128
+    );
+    let cwd_schema = tools[0]["inputSchema"]["properties"]["cwd"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(cwd_schema.contains("directory returned by herdr_command"));
+    assert!(cwd_schema.contains("never calculate it"));
+    let description = tools[0]["description"].as_str().unwrap();
+    assert!(description.split_whitespace().count() <= 100);
+    assert_worktree_precedes_worker_launch(description);
+    for required in [
+        "--help",
+        "session list",
+        "--format json",
+        "session export ID",
+        "--max-count",
+        "--sanitize",
+        "herdr-mcp",
+        "worktree create",
+        "pane opencode",
+        "--launcher LAUNCHER",
+        "Launcher defaults to `opencode`",
+        "`opencode-` plus a nonempty ASCII suffix",
+        "[A-Za-z0-9_-]+",
+        "name restriction is not executable trust",
+        "trust the target host pane's PATH executable",
+        "--agent NAME",
+        "[A-Za-z0-9_-]+",
+        "--agent=-NAME",
+        "omit --path",
+        "returned directory",
+        "cwd",
+        "never calculate it",
+        "args=[\"--help\"]",
+    ] {
+        assert!(
+            description.contains(required),
+            "description omitted {required:?}"
+        );
+    }
+    for retired in [
+        "active-sessions",
+        "session-tail",
+        "create-session",
+        "send-prompt",
+    ] {
+        assert!(!description.contains(retired));
+    }
+    assert_read_only_surface(description);
+
+    let root = call_command(&client, &["--help"], None).await;
+    let root_help = assert_tool_success(&root);
+    assert_help_surface(&root_help);
+    for (nested, expected) in [
+        (&["session", "--help"][..], "session export ID"),
+        (
+            &["session", "list", "--help"][..],
+            "--max-count POSITIVE_INTEGER",
+        ),
+        (
+            &["session", "export", "--help"][..],
+            "session export ID [--sanitize]",
+        ),
+    ] {
+        let response = call_command(&client, nested, None).await;
+        assert!(!is_tool_error(&response), "nested help failed: {response}");
+        let nested_help = tool_text(&response);
+        assert!(nested_help.contains(expected), "{nested_help}");
+        assert_read_only_surface(&nested_help);
+        for retired in ["active-sessions", "session-tail", "send-prompt"] {
+            assert!(!nested_help.contains(retired), "{nested_help}");
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(harness.native_calls().is_empty());
+    assert!(harness.private_home_is_empty());
+    client.close().await.unwrap();
+    assert_eq!(
+        harness.snapshot_fixture(),
+        fixture_before,
+        "startup, discovery, and help must leave the complete isolated fixture unchanged"
+    );
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Startup accepts only the bounded timeout control; the removed write gate is rejected as an unknown argument.
+// Scenario: (DISPATCH-011-d) | specs/opencode-mcp/spec.md#scenario-startup-has-only-a-timeout-control
+// Passing --write at startup fails before the stdio server starts and launches no native work.
+// Proves: the production binary refuses the removed write startup flag without serving MCP, launching native work, or creating state.
+// Flow: run the production binary with --write and an isolated environment containing a fake native executable, assert a usage exit with the unknown-argument diagnostic, then assert zero native calls and an empty private home.
+#[tokio::test]
+async fn startup_rejects_write_flag() {
+    let harness = Harness::new(true);
+    let output = harness.run_mcp_cli(&["--write"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected argument '--write'"), "{stderr}");
+    assert!(harness.native_calls().is_empty());
+    assert!(harness.private_home_is_empty());
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Startup exposes only the timeout control with the shared default and accepted bounds.
+// Scenario: (DISPATCH-011-d) | specs/opencode-mcp/spec.md#scenario-startup-has-only-a-timeout-control
+// The production binary accepts timeout endpoints 1 and 1800 and rejects values outside the range or unknown startup flags before serving.
+// Proves: help reports the 300-second default, both valid endpoints serve the production MCP boundary and execute one read through a controlled fake CLI, and zero, 1801, nonnumeric, and unknown startup arguments fail before native execution.
+// Flow: run production help, start the actual stdio binary through the MCP SDK with timeout values 1 and 1800 and call session list, then run the production binary with 0, 1801, a nonnumeric timeout, and an unknown option; assert startup results, exactly two native calls, no calls from rejected invocations, and discard fixtures.
+#[tokio::test]
+async fn startup_timeout_range_and_unknown_options_are_enforced() {
+    let harness = Harness::new(true);
+    let help = harness.run_mcp_cli(&["--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("--timeout-seconds"), "{help}");
+    assert!(help.contains("default: 300"), "{help}");
+
+    for timeout in [1, 1800] {
+        let mut client = start_mcp(&harness, Some(timeout), &[]).await;
+        let response = call_command(&client, &["session", "list"], None).await;
+        assert!(
+            !is_tool_error(&response),
+            "timeout {timeout}: {}",
+            tool_text(&response)
+        );
+        assert!(tool_text(&response).contains("fake native stdout"));
+        client.close().await.unwrap();
+    }
+
+    for (args, expected) in [
+        (&["--timeout-seconds", "0"][..], "0"),
+        (&["--timeout-seconds", "1801"][..], "1801"),
+        (&["--timeout-seconds", "not-a-number"][..], "not-a-number"),
+        (
+            &["--unknown-startup-option"][..],
+            "--unknown-startup-option",
+        ),
+    ] {
+        let output = harness.run_mcp_cli(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {:?}", output.stdout);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(expected), "{args:?}: {diagnostic}");
+    }
+    assert_native_calls(
+        &harness.native_calls(),
+        &[&["session", "list"], &["session", "list"]],
+    );
+    assert!(harness.private_home_is_empty());
+}
+
+// Requirement: (DISPATCH-001) | specs/opencode-mcp/spec.md#requirement-dispatch-001-controller-driven-mcp-boundary
+// Startup and MCP initialization do not invoke an available fake native executable.
+// Scenario: (DISPATCH-001-a) | specs/opencode-mcp/spec.md#scenario-server-start-does-not-launch-work
+// The exact native call list contains only the three explicit session reads.
+// Requirement: (DISPATCH-005) | specs/opencode-mcp/spec.md#requirement-dispatch-005-native-session-inspection
+// Native session listing and export pass through only explicitly supplied read options and full native output.
+// Scenario: (DISPATCH-005-e) | specs/opencode-mcp/spec.md#scenario-read-commands-preserve-native-arguments-and-output
+// The controlled fake CLI receives the literal list/export arguments without implicit defaults or filters.
+// Scenario: (DISPATCH-005-f) | specs/opencode-mcp/spec.md#scenario-session-export-retains-native-full-content
+// A history-sized controlled fake export is returned intact instead of being filtered into an application-generated tail.
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Request cwd is canonicalized and kept identical in the child process and PWD environment.
+// Scenario: (DISPATCH-011-b) | specs/opencode-mcp/spec.md#scenario-request-cwd-and-child-pwd-match
+// Fake list and export invocations use the requested canonical directory, including an actual linked checkout at a Herdr-managed path.
+// Scenario: (DISPATCH-011-f) | specs/opencode-mcp/spec.md#scenario-native-reads-inherit-the-server-environment
+// Supported fake-CLI reads retain the server's inherited process environment.
+// Proves: startup and MCP initialization with fake `opencode` available invoke no native command; the exact call list contains only three explicit session reads, while argv order, full synthetic export, canonical request cwd and inherited environment are preserved.
+// Flow: create a history-sized synthetic export within the shared response limit, start production MCP with fake `opencode` first on PATH, initialize stdio, create a deterministic local Git repository and registered linked checkout, request session list with explicit options from a nested path, session list without options, and session export with sanitize from the linked checkout, then assert the exact three native invocations, argv/PWD/environment, and complete stdout equality before closing stdio.
+#[tokio::test]
+async fn session_reads_forward_native_argv_and_full_export() {
+    let harness = Harness::new(true);
+    let synthetic_export = synthetic_history_export();
+    let export_file = harness.write_native_export(&synthetic_export);
+    let export_file = export_file.to_string_lossy().into_owned();
+    let mut client = start_mcp(
+        &harness,
+        Some(5),
+        &[
+            (
+                "FAKE_STDOUT",
+                "BEGIN_EXPORT\nall native session data\nEND_EXPORT",
+            ),
+            ("FAKE_EXPORT_FILE", &export_file),
+        ],
+    )
+    .await;
+    let raw_cwd = harness.nested_directory().join("..");
+    let expected_cwd = raw_cwd.canonicalize().unwrap();
+    let worktree = harness.prepare_worktree_directory();
+    let returned_directory = worktree.canonicalize().unwrap();
+    assert!(worktree.ends_with(Path::new(".worktrees/repo/branchslug")));
+    let git_file = std::fs::read_to_string(worktree.join(".git")).unwrap();
+    assert!(
+        git_file.starts_with("gitdir: "),
+        "expected linked .git file: {git_file:?}"
+    );
+
+    let first = call_command(
+        &client,
+        &["session", "list", "--max-count", "7", "--format", "json"],
+        Some(&raw_cwd),
+    )
+    .await;
+    assert!(assert_tool_success(&first).contains("BEGIN_EXPORT"));
+    let second = call_command(&client, &["session", "list"], None).await;
+    assert!(assert_tool_success(&second).contains("END_EXPORT"));
+    let exported = call_command(
+        &client,
+        &["session", "export", "ses_native_123", "--sanitize"],
+        Some(&worktree),
+    )
+    .await;
+    let export_text = assert_tool_success(&exported);
+    assert!(export_text.contains("BEGIN_EXPORT"));
+    assert!(export_text.contains("all native session data"));
+    assert!(export_text.contains("END_EXPORT"));
+    assert_eq!(command_stdout(&export_text), synthetic_export);
+
+    let calls = harness.native_calls();
+    assert_native_calls(
+        &calls,
+        &[
+            &["session", "list", "--max-count", "7", "--format", "json"],
+            &["session", "list"],
+            &["session", "export", "ses_native_123", "--sanitize"],
+        ],
+    );
+    assert_eq!(calls[0].cwd, expected_cwd.to_string_lossy());
+    assert_eq!(calls[0].pwd, expected_cwd.to_string_lossy());
+    let default_cwd = harness.working_directory().canonicalize().unwrap();
+    assert_eq!(calls[1].cwd, default_cwd.to_string_lossy());
+    assert_eq!(calls[1].pwd, default_cwd.to_string_lossy());
+    assert_eq!(calls[2].cwd, returned_directory.to_string_lossy());
+    assert_eq!(calls[2].pwd, returned_directory.to_string_lossy());
+    client.close().await.unwrap();
+}
+
+// Requirement: (DISPATCH-005) | specs/opencode-mcp/spec.md#requirement-dispatch-005-native-session-inspection
+// Native export arguments remain literal while oversized output is returned as an incomplete bounded command result.
+// Scenario: (DISPATCH-005-e) | specs/opencode-mcp/spec.md#scenario-read-commands-preserve-native-arguments-and-output
+// An export beyond the shared command-result limit reaches the fake CLI with only caller-supplied arguments and returns a bounded incomplete result.
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Incomplete native output fails without retrying the read.
+// Scenario: (DISPATCH-011-g) | specs/opencode-mcp/spec.md#scenario-oversized-session-export-reports-incomplete-without-retry
+// The output-limit cause and incomplete status remain explicit and the native export is invoked once.
+// Proves: the production MCP wrapper reports the shared output-limit cause and incomplete status for an oversized fake export, respects the response bound, and does not retry the native command.
+// Flow: create a synthetic export larger than the production output limit, start the production stdio binary with the controlled fake `opencode` CLI pointed at that file, request one sanitized session export, assert the MCP error names the limit and incomplete result, assert serialized text remains within the limit and exact native argv appears once, then close stdio and discard the fixture.
+#[tokio::test]
+async fn oversized_session_export_reports_incomplete_without_retry() {
+    let harness = Harness::new(true);
+    let export_file = harness.write_large_native_export(cmd_mcp::OUTPUT_LIMIT + 4);
+    assert_eq!(
+        std::fs::metadata(&export_file).unwrap().len(),
+        (cmd_mcp::OUTPUT_LIMIT + 4) as u64
+    );
+    let export_file = export_file.to_string_lossy().into_owned();
+    let mut command = harness.mcp_command(Some(30));
+    command.env("FAKE_EXPORT_FILE", &export_file);
+    let mut client = RawStdioClient::start(command).await;
+    let response = client
+        .request(
+            "tools/call",
+            json!({
+                "name":"opencode_command",
+                "arguments":{"args":["session", "export", "oversized-session-id", "--sanitize"]}
+            }),
+            Duration::from_secs(120),
+        )
+        .await;
+    assert!(is_tool_error(&response), "oversized export succeeded");
+    let text = response
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .expect("bounded command error text");
+    assert!(
+        text.contains("Output exceeds 64 MiB"),
+        "missing limit cause"
+    );
+    assert!(
+        text.contains("output_limit_exceeded"),
+        "missing output status"
+    );
+    assert!(
+        text.contains("incomplete"),
+        "missing incomplete-result cause"
+    );
+    assert!(
+        text.len() <= cmd_mcp::OUTPUT_LIMIT,
+        "serialized response exceeds the shared limit: {} bytes",
+        text.len()
+    );
+    assert_native_calls(
+        &harness.native_calls(),
+        &[&["session", "export", "oversized-session-id", "--sanitize"]],
+    );
+    client.close().await;
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Only the documented command grammar is eligible for native execution.
+// Scenario: (DISPATCH-011-a) | specs/opencode-mcp/spec.md#scenario-forbidden-and-malformed-commands-are-rejected-before-spawn
+// Unknown commands, options, unsafe values, retired run requests, and malformed argument forms never reach the native process.
+// Proves: the production MCP boundary enforces a closed argument grammar before launching the native executable, including retired run requests.
+// Flow: start the production MCP server with a fake native executable, invoke empty, retired run, legacy, arbitrary, malformed, short/combined/equal-form, flag-like, NUL, oversized, and unknown-field requests, assert each returns an MCP error with the unsupported-command diagnostic for retired run, then assert the native log remains empty.
+#[tokio::test]
+async fn forbidden_and_malformed_commands_are_rejected_before_spawn() {
+    let harness = Harness::new(true);
+    let mut client = start_mcp(&harness, Some(5), &[]).await;
+    let invalid: &[&[&str]] = &[
+        &[],
+        &["list-sessions"],
+        &["active-sessions"],
+        &["session-tail"],
+        &["create-session"],
+        &["send-prompt"],
+        &["unlisted-action"],
+        &["session", "create"],
+        &["session", "delete", "session-id"],
+        &["session", "import", "archive.json"],
+        &["session", "list", "--format"],
+        &["session", "list", "--format", "json", "extra"],
+        &["session", "list", "-f", "json"],
+        &["session", "list", "-fjson"],
+        &["session", "list", "--format=json"],
+        &["session", "list", "--max-count"],
+        &["session", "list", "--max-count", "0"],
+        &["session", "list", "--max-count", "1", "--max-count", "2"],
+        &["session", "list", "--project", "project-id"],
+        &["session", "list", "--max-count", "--write"],
+        &["session", "export"],
+        &["session", "export", "--sanitize"],
+        &["session", "export", ""],
+        &["session", "export", "--sanitize", "session-id", "extra"],
+        &["session", "export", "-session-id"],
+        &["run"],
+        &["run", "--help"],
+        &["run", "--format", "json"],
+        &["run", "--format", "json", "approved brief"],
+        &["run", "--format", "text", "prompt"],
+        &["run", "--format=json", "prompt"],
+        &[
+            "run",
+            "--session",
+            "session-id",
+            "--format",
+            "json",
+            "prompt",
+        ],
+        &["run", "--continue", "--format", "json", "prompt"],
+        &["run", "--auto", "--format", "json", "prompt"],
+        &["run", "--fork", "--format", "json", "prompt"],
+        &["run", "--worktree", "--format", "json", "prompt"],
+        &["run", "--file", "input", "--format", "json", "prompt"],
+        &["run", "--thinking", "high", "--format", "json", "prompt"],
+        &[
+            "run",
+            "--server",
+            "https://server",
+            "--format",
+            "json",
+            "prompt",
+        ],
+        &["run", "--standalone", "--format", "json", "prompt"],
+        &["run", "--wizard", "--format", "json", "prompt"],
+        &["run", "--completions", "--format", "json", "prompt"],
+        &["run", "--format", "json", "first", "second"],
+        &["run", "--format", "json", ""],
+        &["run", "--format", "json", "--agent", "--write", "prompt"],
+        &["run", "--format", "json", "--title", "--auto", "prompt"],
+    ];
+    for args in invalid {
+        let response = call_command(&client, args, None).await;
+        assert!(
+            is_tool_error(&response),
+            "invalid request {args:?} succeeded: {response}"
+        );
+    }
+    let retired_run = call_command(
+        &client,
+        &[
+            "run",
+            "--format",
+            "json",
+            "--agent",
+            "WORKER_AGENT",
+            "--title",
+            "ABC-123: task summary",
+            "approved brief",
+        ],
+        None,
+    )
+    .await;
+    assert_tool_error(&retired_run, "Unsupported OpenCode command");
+
+    let nul = call_arguments(
+        &client,
+        json!({"args":["session", "export", "session-id\0unsafe"]}),
+    )
+    .await;
+    assert_tool_error(&nul, "NUL");
+    let unknown_field = call_arguments(
+        &client,
+        json!({"args":["session", "list"], "server":"https://not-allowed"}),
+    )
+    .await;
+    assert!(is_tool_error(&unknown_field));
+    let too_many = call_arguments(&client, json!({"args":vec!["x"; 129]})).await;
+    assert_tool_error(&too_many, "128-argument limit");
+    let oversized = call_arguments(
+        &client,
+        json!({"args":["session", "export", "x".repeat(16 * 1024)]}),
+    )
+    .await;
+    assert_tool_error(&oversized, "16 KiB");
+
+    assert!(harness.native_calls().is_empty());
+    client.close().await.unwrap();
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// Native process failures preserve the shared command result, and failed reads are not retried.
+// Scenario: (DISPATCH-011-e) | specs/opencode-mcp/spec.md#scenario-execution-failures-preserve-diagnostics-without-retry
+// Missing executables and invalid directories launch no child; native exit errors preserve stdout/stderr/exit code and are returned once.
+// Proves: the production wrapper's generated failure labels do not echo a synthetic private session ID, while the controlled fake CLI's exit status/stdout/stderr remain visible and failures are not retried.
+// Flow: invoke a missing executable, invoke with an invalid cwd, then use the controlled fake CLI to fail a session export with a synthetic private ID; assert native diagnostics, that only wrapper labels omit the ID, zero preflight calls, and exactly one native call for the explicit request.
+#[tokio::test]
+async fn execution_failures_preserve_diagnostics_without_retries() {
+    let missing_harness = Harness::new(false);
+    let mut missing_client = start_mcp(&missing_harness, Some(5), &[]).await;
+    let missing = call_command(&missing_client, &["session", "list"], None).await;
+    assert_tool_error(&missing, "Failed to execute opencode");
+    assert!(missing_harness.native_calls().is_empty());
+    missing_client.close().await.unwrap();
+
+    let harness = Harness::new(true);
+    const SYNTHETIC_PRIVATE_SESSION_ID: &str = "private-session-id-for-label-check";
+    let mut client = start_mcp(
+        &harness,
+        Some(5),
+        &[
+            ("FAKE_EXIT", "23"),
+            ("FAKE_STDOUT", "native stdout diagnostic"),
+            ("FAKE_STDERR", "native stderr diagnostic"),
+        ],
+    )
+    .await;
+    let invalid_cwd = harness.missing_directory();
+    let invalid = call_command(&client, &["session", "list"], Some(&invalid_cwd)).await;
+    assert_tool_error(&invalid, "Invalid cwd");
+    assert!(harness.native_calls().is_empty());
+
+    let exported = call_command(
+        &client,
+        &["session", "export", SYNTHETIC_PRIVATE_SESSION_ID],
+        None,
+    )
+    .await;
+    let export_error = assert_tool_error(&exported, "exit_code: 23");
+    assert!(export_error.contains("opencode command failed (exit 23)"));
+    assert!(export_error.contains("native stdout diagnostic"));
+    assert!(export_error.contains("native stderr diagnostic"));
+    let wrapper_labels = export_error
+        .split("\n\nstdout:")
+        .next()
+        .expect("failure result contains the preserved native stdout section");
+    assert!(
+        !wrapper_labels.contains(SYNTHETIC_PRIVATE_SESSION_ID),
+        "wrapper-generated labels exposed the synthetic ID: {wrapper_labels}"
+    );
+    assert_native_calls(
+        &harness.native_calls(),
+        &[&["session", "export", SYNTHETIC_PRIVATE_SESSION_ID]],
+    );
+    client.close().await.unwrap();
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// A timed-out native command is returned once and is never retried automatically.
+// Scenario: (DISPATCH-011-e) | specs/opencode-mcp/spec.md#scenario-execution-failures-preserve-diagnostics-without-retry
+// A native read that exceeds the configured timeout reports timed_out after exactly one native invocation.
+// Proves: the production MCP wrapper returns one timeout response for a delayed controlled fake CLI and performs no automatic retry.
+// Flow: start the production MCP binary with a one-second timeout, call session list against a fake native CLI delayed for three seconds, assert the timed_out response and exactly one argv record, then close stdio.
+#[tokio::test]
+async fn native_timeout_is_returned_once_without_retry() {
+    let harness = Harness::new(true);
+    let mut client = start_mcp(&harness, Some(1), &[("FAKE_DELAY", "3")]).await;
+    let response = call_command(&client, &["session", "list"], None).await;
+    assert_tool_error(&response, "timed_out");
+    assert_native_calls(&harness.native_calls(), &[&["session", "list"]]);
+    client.close().await.unwrap();
+}

@@ -1,0 +1,368 @@
+use super::command_policy::check_gh_safety;
+use super::repository::{
+    current_github_repo_identity, require_allowed_read_host, require_allowed_write_identity,
+    require_allowed_write_repo,
+};
+use crate::attachments::{
+    PreparedAttachmentUpload, add_attachment_args, prepare_attachment_upload, run_attachment_write,
+};
+use crate::merge_watch::{MergeWatchAction, MergeWatchRegistry, WatchSnapshot};
+use crate::{merge_events, merge_watch, transport};
+use cmd_mcp::{CallTimer, CmdResult, canonicalize_cwd, run_cmd, serialize_bounded};
+use git_support::{RepoIdentity, parse_allow_list};
+use rmcp::{
+    ErrorData, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+        CustomResult, ErrorCode, Implementation, ListToolsResult, PaginatedRequestParams,
+        ServerCapabilities, ServerConfig, Tool,
+    },
+    service::{RequestContext, RoleServer},
+};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::process::Command;
+
+const PREFIX: &str = "github-mcp";
+const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal args. Read-only by default; github.com reads are unrestricted, while other hosts require startup --allow-repo host authorization or --fixed-repo. Issue/pr create/edit require --write and an exact --allow-repo repository. Supports read-only release list/view: release view without a tag selects latest, or accepts one literal tag such as v1.2.3 or release/1.2; all release writes and downloads stay blocked even with --write. Startup --fixed-repo pins every gh command and rejects per-call repo/cwd overrides; it does not grant write access. command=help returns the flag policy. No forced labels, filters or quotas. Repository overrides, aliases, api, extensions, auth/config, file input, browser/editor and unknown flags are blocked. Use attachments for sandboxed native gh --attach; failures may still mutate GitHub: inspect before retrying.";
+const MERGE_WATCH_TOOL_DESCRIPTION: &str = "Create, inspect, or cancel an in-memory read-only merge watch. github.com watches are unrestricted; other hosts require startup --allow-repo host authorization or --fixed-repo. Omit pr to watch every newly merged PR in a repository for the lifetime of this server process; repository watches reject ttl_seconds and stay Watching after merges. Supply a positive pr for the compatible legacy single-PR watch, whose ttl_seconds defaults to 86400 and is limited to 1..=604800. Unless startup --fixed-repo is set, create requires repo; fixed mode rejects every request repo field. Polls use native gh authentication and canonical repository targeting. Matching merges are pushed on github.pr.merged Events streams. Different create calls receive independent repository-watch IDs; disconnecting a stream or session does not cancel a watch. Watches are lost on restart and never merge.";
+
+pub(crate) struct GitHubServer {
+    pub(super) write: bool,
+    pub(super) allowed_repos: Vec<RepoIdentity>,
+    pub(super) fixed_repo: Option<RepoIdentity>,
+    pub(super) upload_root: PathBuf,
+    pub(super) timeout: Duration,
+    pub(super) tools: [Tool; 2],
+    pub(super) merge_watches: MergeWatchRegistry,
+    #[cfg(unix)]
+    pub(super) upload_root_handle: File,
+}
+
+impl Clone for GitHubServer {
+    fn clone(&self) -> Self {
+        Self {
+            write: self.write,
+            allowed_repos: self.allowed_repos.clone(),
+            fixed_repo: self.fixed_repo.clone(),
+            upload_root: self.upload_root.clone(),
+            timeout: self.timeout,
+            tools: self.tools.clone(),
+            merge_watches: self.merge_watches.clone(),
+            #[cfg(unix)]
+            upload_root_handle: self
+                .upload_root_handle
+                .try_clone()
+                .expect("clone upload root"),
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GhCommandRequest {
+    /// Native gh command family: issue, pr, or release. Only release list/view are supported; all release mutations are blocked.
+    command: String,
+    /// Action then literal arguments. Release list accepts --limit, --order, --json, --jq, --exclude-drafts, --exclude-pre-releases. Release view accepts --json/--jq and optionally one literal tag (e.g. v1.2.3 or release/1.2); no tag selects the latest release. Release URLs, extra positionals, and all release writes/downloads are blocked, even with --write. Issue/PR view/edit/diff/checks require positive numeric selectors. Full flags only; no shell, overrides, file input, editor, browser, templates or raw --attach. Use help for the complete policy.
+    args: Option<Vec<String>>,
+    /// Optional directory to run gh in; invalid directories fail without fallback. Unavailable with startup --fixed-repo.
+    cwd: Option<String>,
+    /// OWNER/REPO or HOST/OWNER/REPO. Writes require an exact --allow-repo match; non-github.com reads require an --allow-repo entry on that host. Omitted repo resolves the cwd origin. Unavailable with startup --fixed-repo.
+    repo: Option<String>,
+    /// Relative screenshot/video paths beneath --upload-root, staged for native gh --attach (gh 2.99.0+, github.com, normal authentication with repository write access). Only issue create, pr create/edit with --body. png/jpg/jpeg/gif/webp/mp4/mov/webm; 5 files, 25 MiB each, 50 MiB total. No URLs or PATH#alt-text syntax. Partial failures may still mutate GitHub; inspect before retrying.
+    attachments: Option<Vec<String>>,
+}
+
+impl GitHubServer {
+    fn prepare_request_attachments(
+        &self,
+        request: &GhCommandRequest,
+        args: &[String],
+        write: bool,
+        has_body: bool,
+        repo: &RepoIdentity,
+    ) -> Result<Option<PreparedAttachmentUpload>, String> {
+        let attachment_paths = request.attachments.as_deref().unwrap_or_default();
+        if !attachment_paths.is_empty()
+            && !(write
+                && (args[0] == "create" || request.command == "pr" && args[0] == "edit")
+                && has_body)
+        {
+            return Err("attachments require issue create or pr create/edit with --body".into());
+        }
+        #[cfg(unix)]
+        let root_handle = Some(&self.upload_root_handle);
+        #[cfg(not(unix))]
+        let root_handle = None;
+        prepare_attachment_upload(&self.upload_root, root_handle, repo, attachment_paths)
+    }
+
+    async fn gh_command(
+        &self,
+        request: GhCommandRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        let _timer = CallTimer::new(PREFIX, "gh_command");
+        let args = request.args.as_deref().unwrap_or_default();
+        if self.fixed_repo.is_some() && (request.repo.is_some() || request.cwd.is_some()) {
+            return serialize_bounded(CmdResult::err(
+                "Request repo and cwd overrides are disabled by startup --fixed-repo",
+            ));
+        }
+        if request.command == "help" {
+            return serialize_bounded(CmdResult {
+                output: vec![include_str!("../../command-policy.md").into()],
+                exit_code: Some(0),
+                ..CmdResult::default()
+            });
+        }
+        let (write, has_body) = match check_gh_safety(&request.command, args) {
+            Ok(write) => write,
+            Err(error) => return serialize_bounded(CmdResult::err(error)),
+        };
+        if write && !self.write {
+            return serialize_bounded(CmdResult::err(
+                "Blocked GitHub write operation because the server was not started with --write",
+            ));
+        }
+        let cwd = if self.fixed_repo.is_some() {
+            None
+        } else {
+            match canonicalize_cwd(request.cwd.as_deref()) {
+                Ok(cwd) => cwd,
+                Err(error) => return serialize_bounded(CmdResult::err(error)),
+            }
+        };
+        let repo = if let Some(repo) = &self.fixed_repo {
+            if write {
+                require_allowed_write_identity(repo.clone(), &self.allowed_repos)
+            } else {
+                Ok(repo.clone())
+            }
+        } else if write {
+            require_allowed_write_repo(
+                request.repo.as_deref(),
+                cwd.as_deref(),
+                &self.allowed_repos,
+                self.timeout,
+            )
+            .await
+        } else {
+            match request.repo.as_deref() {
+                Some(repo) => {
+                    parse_allow_list(repo).ok_or_else(|| "Invalid GitHub repository".into())
+                }
+                None => current_github_repo_identity(cwd.as_deref(), self.timeout).await,
+            }
+        };
+        let repo = match repo {
+            Ok(repo) => repo,
+            Err(error) => return serialize_bounded(CmdResult::err(error)),
+        };
+        if !write
+            && self.fixed_repo.is_none()
+            && let Err(error) = require_allowed_read_host(&repo, &self.allowed_repos)
+        {
+            return serialize_bounded(CmdResult::err(error));
+        }
+        let prepared =
+            match self.prepare_request_attachments(&request, args, write, has_body, &repo) {
+                Ok(prepared) => prepared,
+                Err(error) => return serialize_bounded(CmdResult::err(error)),
+            };
+        let mut cmd = Command::new("gh");
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+        cmd.arg(&request.command)
+            .args(args)
+            .arg("--repo")
+            .arg(repo.to_string());
+        cmd.env("GH_PROMPT_DISABLED", "1").env("GH_PAGER", "cat");
+        let label = format!("gh {} {} (--repo {})", request.command, args[0], repo);
+        if let Some(prepared) = prepared.as_ref() {
+            add_attachment_args(&mut cmd, prepared);
+            return run_attachment_write(&mut cmd, prepared, &label, self.timeout).await;
+        }
+        let progress =
+            transport::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
+        cmd_mcp::serialize_execution(
+            run_cmd(&mut cmd, PREFIX, &label, self.timeout, progress).await,
+        )
+    }
+
+    async fn pr_merge_watch(&self, arguments: Value) -> CallToolResult {
+        if self.fixed_repo.is_some()
+            && arguments
+                .as_object()
+                .is_some_and(|object| object.contains_key("repo"))
+        {
+            return tool_error("repo is not accepted when the server starts with --fixed-repo");
+        }
+
+        let action = match merge_watch::parse_request(arguments) {
+            Ok(action) => action,
+            Err(error) => return tool_error(error),
+        };
+        let snapshot = match action {
+            MergeWatchAction::Create {
+                repo,
+                pr,
+                ttl_seconds,
+            } => {
+                let repo = if let Some(fixed_repo) = &self.fixed_repo {
+                    fixed_repo.clone()
+                } else {
+                    let Some(repo) = repo else {
+                        return tool_error(
+                            "repo is required unless the server starts with --fixed-repo",
+                        );
+                    };
+                    match parse_allow_list(&repo) {
+                        Some(repo) => repo,
+                        None => return tool_error("Invalid GitHub repository"),
+                    }
+                };
+                if self.fixed_repo.is_none()
+                    && let Err(error) = require_allowed_read_host(&repo, &self.allowed_repos)
+                {
+                    return tool_error(error);
+                }
+                if repo.to_string().len() > merge_watch::MAX_REPO_BYTES {
+                    return tool_error("repo exceeds the maximum supported length");
+                }
+                match self.merge_watches.create(repo, pr, ttl_seconds).await {
+                    Ok(snapshot) => return watch_success(snapshot, true),
+                    Err(error) => return tool_error(error),
+                }
+            }
+            MergeWatchAction::Status { watch_id } => match self.merge_watches.status(&watch_id) {
+                Ok(snapshot) => snapshot,
+                Err(error) => return tool_error(error),
+            },
+            MergeWatchAction::Cancel { watch_id } => {
+                match self.merge_watches.cancel(&watch_id).await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return tool_error(error),
+                }
+            }
+        };
+        watch_success(snapshot, false)
+    }
+}
+
+impl ServerHandler for GitHubServer {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities =
+            serde_json::to_value(ServerCapabilities::builder().enable_tools().build())
+                .expect("serialize GitHub MCP capabilities");
+        capabilities
+            .as_object_mut()
+            .expect("GitHub MCP capabilities are an object")
+            .insert("extensions".into(), merge_events::advertised_extension());
+        let capabilities = serde_json::from_value::<ServerCapabilities>(capabilities)
+            .expect("valid GitHub MCP capabilities");
+        let mut server_info = Implementation::from_build_env();
+        server_info.name = "github-mcp".into();
+        server_info.version = env!("CARGO_PKG_VERSION").into();
+        ServerConfig::new(capabilities).with_server_info(server_info)
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == name)
+            .cloned()
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.into_owned();
+        let arguments = request
+            .arguments
+            .map(serde_json::Value::Object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        match name.as_str() {
+            "gh_command" => {
+                let request =
+                    serde_json::from_value::<GhCommandRequest>(arguments).map_err(|error| {
+                        ErrorData::invalid_params(
+                            format!("Invalid gh_command arguments: {error}"),
+                            None,
+                        )
+                    })?;
+                let result = self.gh_command(request, context).await;
+                Ok(CallToolResult::success(vec![ContentBlock::text(result)]).into())
+            }
+            "pr_merge_watch" => Ok(self.pr_merge_watch(arguments).await.into()),
+            _ => Err(ErrorData::new(
+                ErrorCode(-32601),
+                format!("Unknown GitHub tool {name}"),
+                None,
+            )),
+        }
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        merge_events::on_custom_request(request, context, self.merge_watches.clone()).await
+    }
+}
+
+pub(super) fn github_tool() -> Tool {
+    serde_json::from_value(serde_json::json!({
+        "name": "gh_command",
+        "description": TOOL_DESCRIPTION,
+        "inputSchema": schemars::schema_for!(GhCommandRequest),
+    }))
+    .expect("static GitHub MCP tool schema")
+}
+
+pub(super) fn merge_watch_tool(fixed_repo: bool) -> Tool {
+    serde_json::from_value(serde_json::json!({
+        "name": "pr_merge_watch",
+        "description": MERGE_WATCH_TOOL_DESCRIPTION,
+        "inputSchema": merge_watch::input_schema(fixed_repo),
+    }))
+    .expect("static PR merge-watch MCP tool schema")
+}
+
+fn tool_error(error: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(error.into())])
+}
+
+fn watch_success(snapshot: WatchSnapshot, include_event: bool) -> CallToolResult {
+    let mut record = match serde_json::to_value(snapshot) {
+        Ok(record) => record,
+        Err(_) => return tool_error("Could not serialize merge-watch status"),
+    };
+    if include_event {
+        let watch_id = match record.get("watch_id").and_then(Value::as_str) {
+            Some(watch_id) => watch_id.to_owned(),
+            None => return tool_error("Could not serialize merge-watch status"),
+        };
+        record["event"] = json!("github.pr.merged");
+        record["event_args"] = json!({"watch_id":watch_id});
+    }
+    let text = match serde_json::to_string(&record) {
+        Ok(text) if text.len() <= merge_watch::MAX_RESPONSE_BYTES => text,
+        _ => return tool_error("Merge-watch status exceeds the bounded response size"),
+    };
+    CallToolResult::success(vec![ContentBlock::text(text)])
+}

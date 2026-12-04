@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  release:
+    types: [created] # Trigger only when a new release is published
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and Upload Binaries
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04-arm, ubuntu-22.04, windows-latest, macos-latest]
+
+    steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          LC_ALL: C
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            printf '%s\n' 'Release tag must contain only ASCII letters, digits, dot, underscore, and hyphen.' >&2
+            exit 1
+          fi
+        shell: bash
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+        shell: bash
+
+      - name: Build binaries
+        run: cargo build --release --locked
+        shell: bash
+
+      - name: Rename binaries
+        run: |
+          mkdir "dist"
+          for bin in gerrit-rest-mcp zuul-rest-mcp confluence-rest-mcp jira-rest-mcp git-mcp github-mcp cargo-mcp gradlew-mcp rm-mcp ffmpeg-mcp spec-mcp learning-mcp confluence-cli jira-cli gerrit-cli zuul-cli learning-cli spec-cli opencode-mcp herdr-mcp; do
+            if [ "$RUNNER_OS" == "Windows" ]; then
+              cp "target/release/$bin.exe" "dist/$bin.exe"
+            else
+              cp "target/release/$bin" "dist/$bin"
+              chmod +x "dist/$bin"
+            fi
+          done
+          cp "README.md" "dist/README.md"
+          cp "LICENSE" "dist/LICENSE"
+        shell: bash
+
+      - name: Create ZIP archive (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          $archivePath = "dist/rust-mcp-toolkit-$($env:RELEASE_TAG)-$($env:MATRIX_OS).zip"
+          Compress-Archive -Path "dist/*" -DestinationPath "$archivePath"
+        shell: pwsh
+
+      - name: Create TAR.GZ archive (Linux/macOS)
+        if: runner.os != 'Windows'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          archive_name="rust-mcp-toolkit-${RELEASE_TAG}-${MATRIX_OS}.tar.gz"
+          cd "dist"
+          tar -czvf "$archive_name" -- *
+        shell: bash
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

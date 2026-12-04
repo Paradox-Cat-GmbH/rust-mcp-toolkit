@@ -1,0 +1,138 @@
+//! Acceptance through real subprocess pipes, not production-module unit tests.
+#![cfg(unix)]
+#[path = "support/command_response.rs"]
+mod command_response;
+use cmd_mcp::{CmdResult, OUTPUT_LIMIT, run_cmd, serialize_execution};
+use std::time::Duration;
+use tokio::process::Command;
+
+async fn execute(script: &str, timeout: Duration) -> CmdResult {
+    let result = run_cmd(
+        Command::new("sh").arg("-c").arg(script),
+        "test",
+        "fixture",
+        timeout,
+        None,
+    )
+    .await;
+    let wire = serialize_execution(result);
+    assert!(wire.len() <= OUTPUT_LIMIT);
+    assert!(wire.starts_with("exit_code: ") || wire.starts_with("error: "));
+    assert!(!wire.contains("run_id") && !wire.contains("omitted"));
+    command_response::decode_text(&wire).unwrap()
+}
+
+// Requirement: (CMD-003) | specs/cmd/spec.md#requirement-cmd-003-cmdresult-envelope-and-concurrent-capture
+// The process result contains complete, separate stdout and stderr.
+// Scenario: (CMD-003-a) | specs/cmd/spec.md#scenario-successful-command-returns-full-envelope
+// Both pipes are drained without dropping content or normalizing line endings.
+// Scenario: (CMD-003-b) | specs/cmd/spec.md#scenario-concurrent-streams-do-not-deadlock
+// Output larger than pipe capacity is captured from both streams.
+// Requirement: (CMD-006) | specs/cmd/spec.md#requirement-cmd-006-unmodified-text-output
+// Long text is not split or reformatted for presentation.
+// Scenario: (CMD-006-a) | specs/cmd/spec.md#scenario-long-unicode-and-escaped-lines-remain-complete
+// Unicode, control characters and final unterminated lines survive plain MCP text presentation.
+// Proves: the real subprocess boundary returns every character on both pipes below the safety ceiling.
+// Flow: run one child with repeated Unicode/control text on both pipes and a second with a long Unicode stream; compare the first child's exact streams/status and the second child's exact output.
+#[tokio::test]
+async fn complete_concurrent_text() {
+    let result = execute(r#"i=0; while [ $i -lt 10000 ]; do printf 'λ🙂\t"\\\r\n'; printf 'err-λ🙂\t"\\\n' >&2; i=$((i+1)); done; printf final; printf final-err >&2"#, Duration::from_secs(15)).await;
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(
+        result.output.concat(),
+        format!("{}final", "λ🙂\t\"\\\r\n".repeat(10000))
+    );
+    assert_eq!(
+        result.stderr.concat(),
+        format!("{}final-err", "err-λ🙂\t\"\\\n".repeat(10000))
+    );
+    let long = execute(
+        "i=0; while [ $i -lt 20000 ]; do printf 'λ🙂'; i=$((i+1)); done",
+        Duration::from_secs(15),
+    )
+    .await;
+    assert_eq!(long.output.concat(), "λ🙂".repeat(20000));
+}
+
+// Requirement: (CMD-003) | specs/cmd/spec.md#requirement-cmd-003-cmdresult-envelope-and-concurrent-capture
+// Failures preserve captured content without duplicating it in error metadata.
+// Scenario: (CMD-003-c) | specs/cmd/spec.md#scenario-non-zero-exit-keeps-stderr-out-of-the-error-string
+// A failing process returns its status and both streams.
+// Scenario: (CMD-003-d) | specs/cmd/spec.md#scenario-spawn-failure-is-reported
+// Spawn failure has no fabricated exit code.
+// Proves: nonzero exits and missing executables remain explicit failures with honest output.
+// Flow: execute a child exiting 42 and a missing executable, inspect status, output and errors.
+#[tokio::test]
+async fn process_errors() {
+    let result = execute(
+        "printf out; printf private-diagnostic >&2; exit 42",
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(result.exit_code, Some(42));
+    assert_eq!(result.output.concat(), "out");
+    assert_eq!(result.stderr.concat(), "private-diagnostic");
+    assert!(!result.error.unwrap().contains("private-diagnostic"));
+    let result = run_cmd(
+        &mut Command::new("/nonexistent/complete-output-test"),
+        "test",
+        "fixture",
+        Duration::from_secs(2),
+        None,
+    )
+    .await;
+    assert!(
+        result
+            .error
+            .unwrap()
+            .starts_with("Failed to execute fixture:")
+    );
+    assert_eq!(result.exit_code, None);
+}
+
+// Requirement: (CMD-013) | specs/cmd/spec.md#requirement-cmd-013-readable-command-responses
+// Command logs have physical newlines without JSON wrappers or line arrays.
+// Scenario: (CMD-013-a) | specs/cmd/spec.md#scenario-plain-command-metadata-with-unchanged-streams
+// Metadata and labeled streams preserve exact control characters and final unterminated text.
+// Proves: readable command text preserves raw stream contents even when they resemble JSON or response headers.
+// Flow: emit controlled JSON-like multiline text, blank lines, CRLF and header-like strings through a real child, compare the complete literal tool text, then inspect an error-only rendering.
+#[tokio::test]
+async fn raw_multiline_response() {
+    let result = run_cmd(
+        Command::new("sh").arg("-c").arg(
+            r#"printf 'first\n\n{"value":1}\r\n\n\nstderr:\nlast'; printf 'warning\nfinal' >&2"#,
+        ),
+        "test",
+        "fixture",
+        Duration::from_secs(5),
+        None,
+    )
+    .await;
+    assert_eq!(
+        serialize_execution(result),
+        "exit_code: 0\n\nstdout:\nfirst\n\n{\"value\":1}\r\n\n\nstderr:\nlast\n\nstderr:\nwarning\nfinal"
+    );
+    assert_eq!(
+        serialize_execution(CmdResult::err("invalid request")),
+        "error: invalid request"
+    );
+}
+
+// Requirement: (CMD-008) | specs/cmd/spec.md#requirement-cmd-008-timeout-kill-and-reap
+// Deadline failures include available partial diagnostics directly.
+// Scenario: (CMD-008-a) | specs/cmd/spec.md#scenario-deadline-expiry-reports-the-configured-timeout
+// Unterminated content remains in the timeout response.
+// Proves: a real child cannot run beyond its deadline while partial stdout and stderr stay accessible in the response.
+// Flow: emit both streams then block, apply a short deadline, assert timeout and exact available text.
+#[tokio::test]
+async fn timeout_includes_partial_text() {
+    let result = execute(
+        "printf partial; printf diagnostic >&2; exec sleep 10",
+        Duration::from_millis(100),
+    )
+    .await;
+    assert_eq!(result.status.as_deref(), Some("timed_out"));
+    assert!(result.error.unwrap().contains("incomplete"));
+    assert_eq!(result.output.concat(), "partial");
+    assert_eq!(result.stderr.concat(), "diagnostic");
+}

@@ -1,0 +1,114 @@
+//! RMCP stdio adapter for the native OpenCode CLI wrapper.
+
+use crate::command::{CommandResponse, OpenCodeCommands};
+use anyhow::Context;
+use rmcp::{
+    ErrorData, ServerHandler, ServiceExt,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+        Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        Tool,
+    },
+    service::{RequestContext, RoleServer},
+    transport::stdio,
+};
+use serde_json::json;
+use std::time::Duration;
+
+pub(super) async fn serve(timeout: Duration) -> anyhow::Result<()> {
+    McpServer::new(timeout)?
+        .serve(stdio())
+        .await?
+        .waiting()
+        .await?;
+    Ok(())
+}
+
+struct McpServer {
+    commands: OpenCodeCommands,
+    tool: Tool,
+}
+
+impl McpServer {
+    fn new(timeout: Duration) -> anyhow::Result<Self> {
+        let tool = serde_json::from_value(OpenCodeCommands::tool_definition())
+            .context("Invalid OpenCode command MCP tool schema")?;
+        Ok(Self {
+            commands: OpenCodeCommands::new(timeout),
+            tool,
+        })
+    }
+}
+
+impl ServerHandler for McpServer {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        let mut server_info = Implementation::from_build_env();
+        server_info.name = "opencode-mcp".into();
+        server_info.version = env!("CARGO_PKG_VERSION").into();
+
+        ServerConfig::new(capabilities).with_server_info(server_info)
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        (self.tool.name.as_ref() == name).then(|| self.tool.clone())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(vec![self.tool.clone()]))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.into_owned();
+        if name != "opencode_command" {
+            return Err(ErrorData::new(
+                ErrorCode(-32601),
+                format!("Unknown OpenCode tool {name}"),
+                None,
+            ));
+        }
+        let arguments = match request.arguments {
+            Some(arguments) => serde_json::to_value(arguments).map_err(|error| {
+                ErrorData::invalid_params(format!("Invalid tool arguments: {error}"), None)
+            })?,
+            None => json!({}),
+        };
+        if !arguments.is_object() {
+            return Err(ErrorData::invalid_params(
+                "Tool arguments must be a JSON object",
+                None,
+            ));
+        }
+
+        let result = match self.commands.call(arguments).await {
+            Ok(CommandResponse::Help(help)) => tool_success(help),
+            Ok(CommandResponse::Executed(output)) => {
+                let success = output.is_success();
+                let text = cmd_mcp::serialize_execution(output);
+                if success {
+                    tool_success(text)
+                } else {
+                    tool_error(text)
+                }
+            }
+            Err(error) => tool_error(error),
+        };
+        Ok(result.into())
+    }
+}
+
+fn tool_success(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(text)])
+}
+
+fn tool_error(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(text)])
+}

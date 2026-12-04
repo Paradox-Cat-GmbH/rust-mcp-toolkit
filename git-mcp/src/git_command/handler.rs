@@ -1,0 +1,390 @@
+use super::authorization::sanitize_git_environment;
+use super::{
+    LeasedPush, PreparedRebase, RemoteDirection, check_configured_push_refspecs, check_git_safety,
+    effective_transfer_remote, git_command_is_write, load_rebase_state_snapshot, prepare_rebase,
+    prepare_reset, reject_conflicting_operation_during_rebase, require_allowed_remote,
+    require_attached_non_default_branch, require_clean_default_branch_for_pull,
+    require_fetch_authorized_repository,
+};
+use cmd_mcp::{
+    CallTimer, CmdResult, canonicalize_cwd, progress_reporter, run_cmd, serialize_bounded,
+};
+use git_support::RepoIdentity;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, tool};
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::process::Command;
+
+const PREFIX: &str = "git-mcp";
+
+#[derive(Clone)]
+pub(crate) struct GitServer {
+    write: bool,
+    allowed_repos: Vec<RepoIdentity>,
+    timeout: Duration,
+}
+
+impl GitServer {
+    pub(crate) fn new(write: bool, allowed_repos: Vec<RepoIdentity>, timeout: Duration) -> Self {
+        Self {
+            write,
+            allowed_repos,
+            timeout,
+        }
+    }
+}
+
+fn push_remote_mirror_override(remote: &str) -> String {
+    format!("--config-env=remote.{remote}.mirror=GIT_MCP_REMOTE_MIRROR")
+}
+
+/// Request for running git commands.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GitCommandRequest {
+    /// The canonical git subcommand to run. Defaults to read-only; `--write` enables only the documented constrained write operations. Configured Git aliases and shorthand write aliases are rejected.
+    #[schemars(
+        description = "Canonical Git subcommand. Defaults to read-only operations such as log, blame, diff, show, status, rev-parse, describe, ls-files, grep, and cat-file. Configured Git aliases and shorthand write aliases are rejected. With --write, exact switch/checkout main or master, clean pull --ff-only on main or master, constrained rebase to one allowlisted configured-remote/main or configured-remote/master plus rebase --continue/--abort, exact reset --mixed to an allowlisted remote main/master from a clean attached non-default branch when that cached base is a strict ancestor, an explicit full-SHA same-branch force-with-lease push, branch creation, add, commit, allowlisted fetch/push, and constrained stash push/apply are allowed. Local add and commit require a configured Fetch-authorized remote. Rebase controls also require repository authorization; continue accepts only bounded valid merge-backend pick/p-only state, and never an original main/master branch. Destructive commands and arguments remain blocked."
+    )]
+    pub(crate) command: String,
+
+    /// Additional arguments to pass to the git subcommand. Rebase accepts only a configured-remote/main or configured-remote/master target, --continue, or --abort. Reset accepts only --mixed with a configured remote main/master target. Forced push accepts only an explicit full expected SHA lease to the current branch; push/fetch targets must be configured remote names authorized by --allow-repo.
+    #[schemars(
+        description = "Additional arguments to pass to the git subcommand, e.g. ['--oneline', '--all', 'HEAD~5..main']. In write mode, rebase accepts exactly one configured-remote/main or configured-remote/master target, --continue, or --abort. Reset accepts exactly --mixed and one configured remote main/master target; the branch must be clean, attached, non-default, and the cached base a strict ancestor of HEAD. Reset is refused during rebase, merge, cherry-pick, revert, bisect, sequencer, or Git-am operations. Local add/commit, active-rebase add/continue/abort, and rebase start require the appropriate configured Fetch-authorized remote. Continue accepts only bounded valid merge-backend todo/done/backup state containing pick/p instructions and rejects unsupported persisted state; apply-backend continuation is blocked, but authorized abort remains available. Push/fetch authorize their configured remote URLs against --allow-repo; raw URL and multi-remote fetch targets are blocked. Fetch accepts no arguments or one configured remote name; fetch options and refspecs are blocked. Ordinary push options are limited to -u/--set-upstream, --no-verify, and --; the first positional value after -- is still the authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured remote.<remote>.push force/delete refspec defaults. Forced push additionally permits only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch>; all other force forms are blocked."
+    )]
+    pub(crate) args: Option<Vec<String>>,
+
+    /// Repository directory to run git in (optional, defaults to current directory)
+    #[schemars(
+        description = "Optional directory to run git in. If omitted, runs in the current working directory."
+    )]
+    pub(crate) cwd: Option<String>,
+}
+
+struct GitCommandInput<'a> {
+    command: &'a str,
+    args: Option<&'a [String]>,
+    cwd: Option<&'a str>,
+    allowed_repos: &'a [RepoIdentity],
+    timeout: Duration,
+    leased_push: Option<LeasedPush<'a>>,
+}
+
+struct PreparedOperation {
+    cwd: Option<PathBuf>,
+    rebase: Option<PreparedRebase>,
+    reset: Option<String>,
+}
+
+async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<PreparedOperation, String> {
+    let validated_cwd = canonicalize_cwd(input.cwd)?;
+
+    let needs_rebase_state = matches!(
+        input.command,
+        "push" | "commit" | "checkout" | "switch" | "pull" | "rebase" | "reset"
+    );
+    let rebase_state = if needs_rebase_state {
+        Some(load_rebase_state_snapshot(validated_cwd.as_deref(), input.timeout).await?)
+    } else {
+        None
+    };
+
+    let rebase = if input.command == "rebase" {
+        let Some(state) = rebase_state.as_ref() else {
+            unreachable!("rebase requests load their worktree state")
+        };
+        Some(
+            prepare_rebase(
+                state,
+                validated_cwd.as_deref(),
+                input.args.unwrap_or(&[]),
+                input.allowed_repos,
+                input.timeout,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let reset = if input.command == "reset" {
+        let Some(state) = rebase_state.as_ref() else {
+            unreachable!("reset requests load their worktree state")
+        };
+        Some(
+            prepare_reset(
+                state,
+                validated_cwd.as_deref(),
+                input.args.unwrap_or(&[]),
+                input.allowed_repos,
+                input.timeout,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    if matches!(
+        input.command,
+        "push" | "commit" | "checkout" | "switch" | "pull"
+    ) && let Some(state) = rebase_state.as_ref()
+    {
+        reject_conflicting_operation_during_rebase(state, input.command)?;
+    }
+
+    if input.command == "push"
+        && let Some(leased_push) = input.leased_push
+    {
+        let branch = require_attached_non_default_branch(
+            validated_cwd.as_deref(),
+            "leased push",
+            input.timeout,
+        )
+        .await?;
+        if branch != leased_push.branch {
+            return Err(format!(
+                "Blocked git push: leased destination must match the current branch {branch}"
+            ));
+        }
+    }
+
+    Ok(PreparedOperation {
+        cwd: validated_cwd,
+        rebase,
+        reset,
+    })
+}
+
+async fn authorize_and_preflight_transfer(
+    input: &GitCommandInput<'_>,
+    prepared: &PreparedOperation,
+) -> Result<Option<String>, String> {
+    let transfer_remote = if matches!(input.command, "push" | "fetch") {
+        Some(
+            effective_transfer_remote(
+                prepared.cwd.as_deref(),
+                input.command,
+                input.args.unwrap_or(&[]),
+                input.leased_push,
+                input.timeout,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    if matches!(input.command, "add" | "commit") {
+        let operation_name = format!("git {}", input.command);
+        require_fetch_authorized_repository(
+            prepared.cwd.as_deref(),
+            input.allowed_repos,
+            input.timeout,
+            &operation_name,
+        )
+        .await?;
+    } else if !matches!(input.command, "pull" | "rebase" | "reset")
+        && git_command_is_write(input.command)
+    {
+        let remote = transfer_remote.as_deref().unwrap_or("origin");
+        let operation_name = if matches!(input.command, "push" | "fetch") {
+            format!("git {}", input.command)
+        } else {
+            "git write command".to_string()
+        };
+        require_allowed_remote(
+            prepared.cwd.as_deref(),
+            remote,
+            input.allowed_repos,
+            if input.command == "push" {
+                RemoteDirection::Push
+            } else {
+                RemoteDirection::Fetch
+            },
+            input.timeout,
+            &operation_name,
+        )
+        .await?;
+    }
+
+    if input.command == "push"
+        && input.leased_push.is_none()
+        && let Some(remote) = transfer_remote.as_deref()
+    {
+        check_configured_push_refspecs(prepared.cwd.as_deref(), remote, input.timeout).await?;
+    }
+
+    if input.command == "pull" {
+        require_clean_default_branch_for_pull(
+            prepared.cwd.as_deref(),
+            input.allowed_repos,
+            input.timeout,
+        )
+        .await?;
+    }
+
+    Ok(transfer_remote)
+}
+
+fn build_git_command(
+    input: &GitCommandInput<'_>,
+    operation: PreparedOperation,
+    transfer_remote: Option<&str>,
+) -> Command {
+    let mut cmd = Command::new("git");
+    sanitize_git_environment(&mut cmd);
+
+    if let Some(ref working_dir) = operation.cwd {
+        cmd.arg("-C");
+        cmd.arg(working_dir);
+    }
+
+    if input.command == "rebase" {
+        cmd.arg("-c")
+            .arg("core.hooksPath=/dev/null")
+            .arg("-c")
+            .arg("notes.rewrite.rebase=false")
+            .arg("-c")
+            .arg("rebase.defaultStrategy=ort")
+            .arg("-c")
+            .arg("rebase.autoStash=false")
+            .arg("-c")
+            .arg("rebase.updateRefs=false")
+            .arg("-c")
+            .arg("rebase.rebaseMerges=false")
+            .arg("-c")
+            .arg("rebase.forkPoint=false")
+            .arg("-c")
+            .arg("rebase.autoSquash=false")
+            .arg("-c")
+            .arg("rebase.rescheduleFailedExec=false")
+            .arg("-c")
+            .arg("commit.gpgSign=false");
+    }
+    if input.command == "push" {
+        let remote = transfer_remote.unwrap_or("origin");
+        cmd.arg("-c")
+            .arg("push.followTags=false")
+            .arg(push_remote_mirror_override(remote))
+            .arg("-c")
+            .arg("push.recurseSubmodules=no")
+            .env("GIT_MCP_REMOTE_MIRROR", "false");
+    }
+    if matches!(input.command, "fetch" | "pull") {
+        cmd.env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "fetch.recurseSubmodules")
+            .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_CONFIG_KEY_1", "submodule.recurse")
+            .env("GIT_CONFIG_VALUE_1", "false");
+    }
+    cmd.arg(input.command);
+
+    if matches!(input.command, "diff" | "log" | "show") {
+        cmd.arg("--no-ext-diff").arg("--no-textconv");
+    }
+
+    let caller_supplied_push_no_verify = input
+        .args
+        .unwrap_or(&[])
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--no-verify");
+    if input.command == "commit" {
+        // Keep hook suppression independent of Git's option parsing: an
+        // abbreviated value-taking option can consume a caller token that the
+        // safety scanner does not recognize as an option.
+        cmd.arg("--no-verify");
+    }
+    if input.command == "push" && !caller_supplied_push_no_verify {
+        cmd.arg("--no-verify");
+    }
+
+    if let Some(rebase) = operation.rebase {
+        cmd.env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true");
+        match rebase {
+            PreparedRebase::Start { base } => {
+                cmd.arg("--merge")
+                    .arg("--no-autostash")
+                    .arg("--no-update-refs")
+                    .arg("--no-rebase-merges")
+                    .arg("--no-fork-point")
+                    .arg("--no-gpg-sign")
+                    .arg("--no-verify")
+                    .arg(base);
+            }
+            PreparedRebase::Continue => {
+                cmd.arg("--continue");
+            }
+            PreparedRebase::Abort => {
+                cmd.arg("--abort");
+            }
+        }
+    } else if let Some(base) = operation.reset {
+        cmd.arg("--mixed").arg(base);
+    } else if let Some(additional_args) = input.args {
+        for arg in additional_args {
+            cmd.arg(arg);
+        }
+    }
+    cmd
+}
+
+#[rmcp::tool_router(server_handler)]
+impl GitServer {
+    /// Runs canonical Git subcommands. Defaults to read-only. Starting with --write enables exact main/master switching, clean default-branch fast-forward pull, constrained remote rebase/reset and explicit leased push, plus the existing limited branch setup, stash, and allowlisted transfer operations.
+    #[tool(
+        description = "Canonical Git commands; configured aliases are rejected. Read-only by default. With --write, allow exact switch/checkout main or master, clean default-branch pull --ff-only, branch creation, local add/commit through any configured Fetch-authorized remote, authorized fetch/push, and constrained stash operations. Rebase accepts exactly <configured-remote>/main or /master on a clean attached non-default branch, or --continue/--abort for an active rebase. Reset accepts only --mixed <configured-remote>/main|master from a clean attached task branch when the cached remote-tracking base is a strict ancestor; main/master cannot be reset. Reset is blocked during any rebase, merge, cherry-pick, revert, bisect, sequencer, or am operation. Rebase starts authorize their selected remote; controls use repository Fetch authorization. Continue supports only validated merge-backend pick replay, never unresolved conflicts or unsafe sequencer state. Active rebase blocks push, commit, checkout, switch, pull, and another rebase. Forced push accepts only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch> from an attached non-main/master branch; stale leases and other force forms are rejected. Push/fetch authorize their configured remote URLs against --allow-repo. Fetch accepts no arguments or one remote; push options are limited to -u/--set-upstream, --no-verify, and --, whose first positional value is still an authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured force/delete refspec defaults. Stash push accepts exactly push --include-untracked --message opencode-branch-setup; stash apply accepts --index, -q/--quiet, and at most one full stash object ID or stash@{<digits>}. Other destructive operations remain blocked. Use help or help <subcommand> for discovery."
+    )]
+    async fn git_command(
+        &self,
+        Parameters(GitCommandRequest { command, args, cwd }): Parameters<GitCommandRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        let _timer = CallTimer::new_with_args(
+            PREFIX,
+            "git_command",
+            format_args!(
+                "command={}, args={:?}, cwd={:?}, server_write={}",
+                command, args, cwd, self.write
+            ),
+        );
+        let error_response = |error: String| serialize_bounded(CmdResult::err(error));
+        let args_vec = args.as_deref().unwrap_or(&[]);
+        let leased_push = match check_git_safety(&command, args_vec, self.write) {
+            Ok(leased_push) => leased_push,
+            Err(error) => return error_response(error),
+        };
+        let input = GitCommandInput {
+            command: &command,
+            args: args.as_deref(),
+            cwd: cwd.as_deref(),
+            allowed_repos: &self.allowed_repos,
+            timeout: self.timeout,
+            leased_push,
+        };
+        let operation = match prepare_operation_state(&input).await {
+            Ok(operation) => operation,
+            Err(error) => return error_response(error),
+        };
+        let transfer_remote = match authorize_and_preflight_transfer(&input, &operation).await {
+            Ok(remote) => remote,
+            Err(error) => return error_response(error),
+        };
+        let mut cmd = build_git_command(&input, operation, transfer_remote.as_deref());
+        let progress = progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
+        cmd_mcp::serialize_execution(
+            run_cmd(
+                &mut cmd,
+                PREFIX,
+                &format!("git {}", command),
+                self.timeout,
+                progress,
+            )
+            .await,
+        )
+    }
+}

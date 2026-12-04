@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+    "gerrit-rest-mcp",
+    "zuul-rest-mcp",
+    "confluence-rest-mcp",
+    "jira-rest-mcp",
+    "cmd-mcp",
+    "git-mcp",
+    "github-mcp",
+    "git-support",
+    "watch-support",
+    "cargo-mcp",
+    "gradlew-mcp",
+    "rm-mcp",
+    "ffmpeg-mcp",
+    "spec-mcp",
+    "learning-mcp",
+    "opencode-mcp",
+    "herdr-mcp",
+]
+default-members = [
+    "gerrit-rest-mcp",
+    "zuul-rest-mcp",
+    "confluence-rest-mcp",
+    "jira-rest-mcp",
+    "cmd-mcp",
+    "git-mcp",
+    "github-mcp",
+    "git-support",
+    "watch-support",
+    "cargo-mcp",
+    "gradlew-mcp",
+    "rm-mcp",
+    "ffmpeg-mcp",
+    "spec-mcp",
+    "learning-mcp",
+    "opencode-mcp",
+    "herdr-mcp",
+]
+
+[workspace.dependencies]
+rmcp = { version = "3.12.0", default-features = false }
+
+[workspace.lints.rust]
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "deny"
+allow_attributes_without_reason = "deny"
+wildcard_imports = "deny"
+undocumented_unsafe_blocks = "deny"
+self_named_module_files = "deny"
+too_many_lines = "deny"
+
+# Exercise the real 64 MiB response boundaries without spending minutes in
+# debug-mode scalar parsing/emission. Normal development/release profiles stay
+# unchanged; these overrides apply only to the code used by the test binaries.
+[profile.test.package.cmd-mcp]
+opt-level = 3
+
+[profile.test.package.confluence-rest-mcp]
+opt-level = 3
+
+[profile.test.package.zuul-rest-mcp]
+opt-level = 3
+
+[profile.test.package.gerrit-rest-mcp]
+opt-level = 3
+
+[profile.test.package.jira-rest-mcp]
+opt-level = 3
+
+[profile.test.package.serde_json]
+opt-level = 3
+
+[profile.test.package.serde_yaml_ng]
+opt-level = 3
+
+[profile.test.package.unsafe-libyaml]
+opt-level = 3
