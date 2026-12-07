@@ -2321,6 +2321,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonarqube-rest-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "cmd-mcp",
+ "rcgen",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
 name = "spec-mcp"
 version = "0.1.0"
 dependencies = [

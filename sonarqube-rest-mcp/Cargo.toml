@@ -1,0 +1,28 @@
+[package]
+name = "sonarqube-rest-mcp"
+default-run = "sonarqube-rest-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Read-only SonarQube REST CLI and MCP server"
+
+[dependencies]
+cmd-mcp = { path = "../cmd-mcp" }
+rmcp = { workspace = true, features = ["default", "server", "macros", "transport-io", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
+url = "2"
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["default", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+tempfile = "3.27"
+rcgen = "0.14"
+tokio-rustls = "0.26"
+serde_yaml_ng = "0.10"
+
+[lints]
+workspace = true

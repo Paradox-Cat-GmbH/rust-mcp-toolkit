@@ -33,6 +33,7 @@ discovery; capability specs are the behavioral contracts.
 | `zuul-rest-mcp` | Allowlisted read-only Zuul REST access and endpoint catalog | [zuul](specs/zuul/spec.md) | [README](zuul-rest-mcp/README.md) |
 | `confluence-rest-mcp` | Read-only Confluence Data Center REST access and endpoint catalog | [confluence](specs/confluence/spec.md) | [README](confluence-rest-mcp/README.md) |
 | `jira-rest-mcp` | Read-only REST GET/downloads, catalog, gated self-assignment, and JQL watches | [jira](specs/jira/spec.md) | [README](jira-rest-mcp/README.md) |
+| `sonarqube-rest-mcp` | Catalog-verified read-only SonarQube REST access | [sonarqube](specs/sonarqube/spec.md) | [README](sonarqube-rest-mcp/README.md) |
 | `git-mcp` | Read-only-by-default Git CLI wrapper with constrained, startup-gated writes | [git-mcp](specs/git-mcp/spec.md) | [README](git-mcp/README.md) |
 | `github-mcp` | GitHub CLI reads/writes, read-only release inspection, and PR merge watches | [github-mcp](specs/github-mcp/spec.md) | [README](github-mcp/README.md) |
 | `git-support` | Shared Git identity library, not an MCP server | [git-support](specs/git-support/spec.md) | [README](git-support/README.md) |
@@ -58,14 +59,15 @@ cargo build --release --workspace
 ```
 
 Build outputs go to `target/release/` (`.exe` on Windows). Release archives
-contain 20 workspace executables plus the root `README.md` and `LICENSE`, not
+contain 22 workspace executables plus the root `README.md` and `LICENSE`, not
 crate READMEs or specifications. Choose a matching OS/architecture archive;
 OpenCode itself is separate.
 
-Six CLI-backed servers ship as matching pairs: `confluence-rest-mcp`/
+Seven CLI-backed servers ship as matching pairs: `confluence-rest-mcp`/
 `confluence-cli`, `jira-rest-mcp`/`jira-cli`, `gerrit-rest-mcp`/`gerrit-cli`,
-`zuul-rest-mcp`/`zuul-cli`, `learning-mcp`/`learning-cli`, and `spec-mcp`/
-`spec-cli`. Release archives include each pair. At startup, adapters select the
+`zuul-rest-mcp`/`zuul-cli`, `sonarqube-rest-mcp`/`sonarqube-cli`,
+`learning-mcp`/`learning-cli`, and `spec-mcp`/`spec-cli`. Release archives
+include each pair. At startup, adapters select the
 first eligible matching CLI on the MCP process's `PATH`, falling back to the
 sibling beside the server binary only when none qualifies; trust the server's
 `PATH` entries. See each guide for platform constraints; `rm-mcp` is Unix-only.
@@ -100,7 +102,7 @@ See OpenCode's [configuration](https://opencode.ai/docs/config/) and
 configuration from `~/.config/opencode/opencode.json` or
 `~/.config/opencode/opencode.jsonc`, and project configuration from
 `opencode.json`/`opencode.jsonc` or `.opencode/opencode.json`/
-`.opencode/opencode.jsonc`. The example at the end configures all 14
+`.opencode/opencode.jsonc`. The example at the end configures all 15
 servers; remove entries you do not use. Bare command names resolve on the
 inherited `PATH`, and local MCP processes use stdio by default.
 
@@ -138,7 +140,7 @@ License; see [LICENSE](LICENSE).
 
 ## OpenCode V2 example
 
-This JSONC example configures all 14 executable servers as local stdio
+This JSONC example configures all 15 executable servers as local stdio
 processes. Every entry starts when loaded; remove servers you have not installed
 or do not intend to use. Optional flags are comments only; add flags and values
 as separate `command` array items. `cwd` sets the OpenCode child-process
@@ -154,8 +156,8 @@ unused optional credential mappings.
 | Group | Variables and purpose |
 | --- | --- |
 | Working directories | `GRADLE_PROJECT` must contain an executable `gradlew`; `LEARNING_CHECKOUT` must be a Git checkout; `FFMPEG_ROOT` is the trusted ffmpeg startup root. |
-| Sites and source | `JIRA_OPENAPI_URL` is optional; add `--openapi-url` when Jira catalog access is needed, and the daemon fetches that selected source once at startup. `GERRIT_SITE`, `ZUUL_SITE`, `CONFLUENCE_SITE`, and `JIRA_SITE` are optional; add their site flags only for live use. |
-| Credentials | Gerrit live use requires `GERRIT_USERNAME` and `GERRIT_HTTP_PASSWORD` (generated HTTP password/token, not the login password); `ZUUL_API_TOKEN` is optional (anonymous if absent); Confluence and Jira live use require `CONFLUENCE_API_TOKEN` and `JIRA_API_TOKEN`. GitHub CLI accepts `GH_TOKEN` or `GITHUB_TOKEN`; Enterprise accepts `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`. `gh auth login --hostname HOST` is an alternative. |
+| Sites and source | `JIRA_OPENAPI_URL` is optional; add `--openapi-url` when Jira catalog access is needed, and the daemon fetches that selected source once at startup. `GERRIT_SITE`, `ZUUL_SITE`, `CONFLUENCE_SITE`, `JIRA_SITE`, and `SONARQUBE_SITE` are optional; add their site flags only for live use. SonarQube uses `/api/webservices/list` on the configured HTTPS origin; optional `--openapi-url` pins a discovery snapshot at daemon startup. |
+| Credentials | Gerrit live use requires `GERRIT_USERNAME` and `GERRIT_HTTP_PASSWORD` (generated HTTP password/token, not the login password); `ZUUL_API_TOKEN` is optional (anonymous if absent); Confluence, Jira and SonarQube live use require `CONFLUENCE_API_TOKEN`, `JIRA_API_TOKEN` and `SONARQUBE_API_TOKEN`, respectively. GitHub CLI accepts `GH_TOKEN` or `GITHUB_TOKEN`; Enterprise accepts `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`. `gh auth login --hostname HOST` is an alternative. |
 
 ```jsonc
 {
@@ -208,6 +210,16 @@ unused optional credential mappings.
         "codemode": false,
         "environment": {
           "JIRA_API_TOKEN": "{env:JIRA_API_TOKEN}"
+        }
+      },
+      "sonarqube-rest-mcp": {
+        "type": "local",
+        // Optional: --sonarqube-site "{env:SONARQUBE_SITE}", --sonarqube-ca-cert FILE,
+        // --openapi-url URL, --timeout-seconds SECONDS, --bind HOST:PORT.
+        "command": ["sonarqube-rest-mcp"],
+        "codemode": false,
+        "environment": {
+          "SONARQUBE_API_TOKEN": "{env:SONARQUBE_API_TOKEN}"
         }
       },
       "git-mcp": {
