@@ -418,7 +418,7 @@ fn linux_tar_archive_contains_only_staged_public_assets() {
         &[("RELEASE_TAG", release_tag), ("MATRIX_OS", matrix_os)],
     );
     assert_process_succeeded(&archived, "Linux release TAR step");
-    let archive_name = format!("rust-mcp-tools-{release_tag}-{matrix_os}.tar.gz");
+    let archive_name = format!("rust-mcp-toolkit-{release_tag}-{matrix_os}.tar.gz");
     let archive_path = workspace.join("dist").join(&archive_name);
     assert!(
         archive_path.is_file(),
@@ -502,7 +502,7 @@ fn windows_zip_archive_contains_only_staged_public_assets_when_pwsh_is_available
         &[("RELEASE_TAG", release_tag), ("MATRIX_OS", matrix_os)],
     );
     assert_process_succeeded(&archived, "Windows release ZIP step");
-    let archive_name = format!("rust-mcp-tools-{release_tag}-{matrix_os}.zip");
+    let archive_name = format!("rust-mcp-toolkit-{release_tag}-{matrix_os}.zip");
     let archive_path = workspace.join("dist").join(&archive_name);
     assert!(
         archive_path.is_file(),
