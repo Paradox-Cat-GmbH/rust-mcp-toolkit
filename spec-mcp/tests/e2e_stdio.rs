@@ -17,7 +17,7 @@ use tempfile::TempDir;
 mod stdio;
 use stdio::{Client, TestResult, call, spawn};
 const MARKER: &str = "This repository uses the `spec-mcp` specification workflow. For repository-changing work, use `spec-mcp` to discover and follow the applicable specification workflow.";
-const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use help --section spec-auth for authority and authoring, list commands for inventory, help --section task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, help --section reconcile for the audit procedure and validate as the structural gate. Follow help next_offset until null for complete authority values. Setup installs no skills and writes no specification or roadmap sources.";
+const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use help --section spec-auth for authority and authoring, list commands for inventory, help --section task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, help --section reconcile for the audit procedure and validate as the structural gate. Each selected help section returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
 const CAPABILITY_SUMMARY_KEYS: &[&str] = &[
     "code",
     "path",
@@ -69,29 +69,28 @@ async fn readable_authority_text() -> TestResult {
     let root = TempDir::new()?;
     fixture(root.path())?;
     let mut client = spawn(root.path(), &[]).await?;
-    // End on non-whitespace so YAML can use a literal block for this page.
-    let prefix = "capability_example: |\n  # demo Specification";
     let result = client
         .peer()
         .call_tool(
             CallToolRequestParams::new("spec_command").with_arguments(
-                structured_response::arguments(
-                    "help",
-                    json!({"section":"spec-auth","limit":prefix.chars().count()}),
-                )
-                .as_object()
-                .unwrap()
-                .clone(),
+                structured_response::arguments("help", json!({"section":"spec-auth"}))
+                    .as_object()
+                    .unwrap()
+                    .clone(),
             ),
         )
         .await?;
     let text = &result.content[0].as_text().unwrap().text;
-    assert!(text.contains("instructions: |"));
-    assert!(text.contains("\n  capability_example: |\n"));
+    assert!(text.contains("instruction: |"));
+    assert!(text.contains("capability_example: |"));
     let value = structured_response::decode(&result)?;
     assert_eq!(value["version"], "1");
-    assert_eq!(value["instructions"], prefix);
-    let value = authority(&client, "spec-auth", 2000).await?;
+    assert!(
+        value["capability_example"]
+            .as_str()
+            .unwrap()
+            .starts_with("# demo Specification")
+    );
     assert!(
         value["instruction"]
             .as_str()
@@ -172,39 +171,14 @@ fn fixture(root: &Path) -> std::io::Result<()> {
         "# stale overview\n\n## Custom notes\n\nPreserve this.\n",
     )
 }
-async fn authority(
-    client: &Client,
-    section: &str,
-    limit: usize,
-) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut reconstructed = String::new();
-    let mut offset = 0;
-    let mut total = None;
-    loop {
-        let page = call(
-            client,
-            "help",
-            json!({"section":section,"offset":offset,"limit":limit}),
-        )
-        .await?;
-        assert_eq!(page["version"], "1");
-        assert_eq!(page["section"], section);
-        assert_eq!(page["offset"], offset);
-        let page_total = page["total_chars"].as_u64().unwrap();
-        assert_eq!(*total.get_or_insert(page_total), page_total);
-        let chunk = page["instructions"].as_str().unwrap();
-        assert!(!chunk.is_empty() && chunk.chars().count() <= limit);
-        reconstructed.push_str(chunk);
-        let end = offset + chunk.chars().count() as u64;
-        if page["next_offset"].is_null() {
-            assert_eq!(end, page_total);
-            break;
-        }
-        assert_eq!(page["next_offset"], end);
-        assert!(end < page_total);
-        offset = end;
+async fn authority(client: &Client, section: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let guide = call(client, "help", json!({"section":section})).await?;
+    assert_eq!(guide["version"], "1");
+    assert_eq!(guide["section"], section);
+    for key in ["offset", "next_offset", "total_chars", "instructions"] {
+        assert!(guide.get(key).is_none());
     }
-    Ok(serde_yaml_ng::from_str(&reconstructed)?)
+    Ok(guide)
 }
 
 fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
@@ -275,9 +249,9 @@ fn assert_keys(value: &Value, expected: &[&str]) {
 // Requirement: (SPEC-010) | specs/spec-mcp/spec.md#requirement-spec-010-cli-frontends
 // Focused authority is complete without local mirrors or giant tool descriptions.
 // Scenario: (SPEC-010-b) | specs/spec-mcp/spec.md#scenario-focused-authority-retrieval
-// Bounded pages reconstruct exact deployed authority values and invalid selectors fail explicitly.
-// Proves: the lean command inventory routes agents to complete canonical authorities, exact selectors and bounded focused guides without mutation.
-// Flow: start an empty repository server, inspect its tool/schema and native help, reject standalone authority commands, reconstruct all focused guides twice and reject invalid pages, assert semantic contracts and read-only stability, close server.
+// Single requests return complete deployed authority values and invalid selectors fail explicitly.
+// Proves: the lean command inventory routes agents to complete canonical authorities and exact selectors without mutation.
+// Flow: start an empty repository server, inspect its tool/schema and native help, reject standalone authority commands, compare CLI and MCP guides and reject invalid selectors, assert semantic contracts and read-only stability, close server.
 #[tokio::test]
 async fn workflow_authorities_and_inventory() -> TestResult {
     let temp = TempDir::new()?;
@@ -338,44 +312,40 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         let failure = &rejected.content[0].as_text().unwrap().text;
         assert!(failure.starts_with("exit_code: 2"), "{failure}");
         assert!(failure.contains("unrecognized subcommand"), "{failure}");
-        let full = authority(&client, section, 1000).await?;
+        let full = authority(&client, section).await?;
         assert_eq!(full["version"], "1");
-        assert_eq!(full, authority(&client, section, 2000).await?);
-        let expected = cmd_mcp::serialize_structured(&full);
-        for limit in [None, Some(2000)] {
-            let mut query = json!({"section":section});
-            if let Some(limit) = limit {
-                query["limit"] = json!(limit);
-            }
-            let first = call(&client, "help", query).await?;
-            assert_eq!(
-                first["instructions"],
-                expected.chars().take(2000).collect::<String>()
-            );
-            assert_eq!(first["offset"], 0);
-            assert_eq!(first["total_chars"], expected.chars().count());
-            assert_eq!(
-                first["next_offset"],
-                if expected.chars().count() > 2000 {
-                    json!(2000)
-                } else {
-                    Value::Null
-                }
-            );
-        }
+        assert!(full["instruction"].as_str().unwrap().len() > 2000);
+        let native = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
+            .args(["help", "--section", section])
+            .output()?;
+        assert!(native.status.success());
+        let native: Value = serde_yaml_ng::from_slice(&native.stdout)?;
+        assert_eq!(full, native);
     }
-    for args in [
-        json!({"section":"missing"}),
-        json!({"limit":10}),
-        json!({"section":"spec-auth","limit":0}),
-        json!({"section":"spec-auth","limit":2001}),
-        json!({"section":"spec-auth","offset":u64::MAX}),
-    ] {
-        let invalid = call(&client, "help", args).await?;
-        assert_eq!(invalid["issues"][0]["rule"], "help.query");
-        assert!(!invalid["issues"][0]["fix"].as_str().unwrap().is_empty());
+    let invalid = call(&client, "help", json!({"section":"missing"})).await?;
+    assert_eq!(invalid["issues"][0]["rule"], "help.query");
+    assert!(!invalid["issues"][0]["fix"].as_str().unwrap().is_empty());
+    for option in ["--limit", "--offset"] {
+        let result = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("spec_command").with_arguments(
+                    json!({"args":["help","--section","spec-auth",option,"1"]})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await?;
+        assert!(
+            result.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .starts_with("exit_code: 2")
+        );
     }
-    let spec = authority(&client, "spec-auth", 2000).await?;
+    let spec = authority(&client, "spec-auth").await?;
     let instruction = spec["instruction"].as_str().unwrap();
     for phrase in [
         "Before planning",
@@ -396,7 +366,7 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     ] {
         assert!(instruction.contains(phrase), "{phrase}");
     }
-    let tasks = authority(&client, "task-auth", 2000).await?;
+    let tasks = authority(&client, "task-auth").await?;
     let task_instruction = tasks["instruction"].as_str().unwrap();
     for phrase in [
         "FIRST unchecked",
@@ -408,7 +378,7 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     ] {
         assert!(task_instruction.contains(phrase), "{phrase}");
     }
-    let audit = authority(&client, "reconcile", 2000).await?;
+    let audit = authority(&client, "reconcile").await?;
     let text = audit["instruction"].as_str().unwrap();
     assert!(text.find("Spec→tests FIRST").unwrap() < text.find("Tests→spec SECOND").unwrap());
     for phrase in [
@@ -451,7 +421,7 @@ async fn bootstrap_from_authority_examples() -> TestResult {
     let root = temp.path();
     let mut client = spawn(root, &[]).await?;
     call(&client, "setup", json!({})).await?;
-    let spec = authority(&client, "spec-auth", 2000).await?;
+    let spec = authority(&client, "spec-auth").await?;
     fs::create_dir_all(root.join("specs/demo"))?;
     fs::write(
         root.join("specs/demo/spec.md"),
@@ -474,7 +444,7 @@ async fn bootstrap_from_authority_examples() -> TestResult {
     let with_evidence = call(&client, "validate", json!({})).await?;
     assert_eq!(with_evidence["valid"], true, "{with_evidence}");
     assert_eq!(with_evidence["totals"]["covered_count"], 1);
-    let task = authority(&client, "task-auth", 2000).await?;
+    let task = authority(&client, "task-auth").await?;
     fs::write(
         root.join("specs/roadmap.md"),
         task["roadmap_example"].as_str().unwrap(),
@@ -609,7 +579,7 @@ async fn exact_activation_gate() -> TestResult {
             call(&client, "list_capabilities", json!({})).await?["capabilities"][0]["code"],
             "demo"
         );
-        assert_eq!(authority(&client, "spec-auth", 2000).await?["version"], "1");
+        assert_eq!(authority(&client, "spec-auth").await?["version"], "1");
         call(&client, "setup", json!({})).await?;
         let repaired = call(&client, "validate", json!({})).await?;
         assert_eq!(repaired["valid"], true, "{repaired}");
@@ -1265,7 +1235,7 @@ async fn spec_mcp_rejects_invalid_evidence_without_writing_overview() -> TestRes
         fs::write(temp.path().join("demo/tests/evidence.rs"), &input)?;
         let before = snapshot(temp.path());
         let mut client = spawn(temp.path(), &[]).await?;
-        let contract = authority(&client, "spec-auth", 2000).await?;
+        let contract = authority(&client, "spec-auth").await?;
         let result = call(&client, "validate", json!({})).await?;
         assert_eq!(result["valid"], false, "input: {input}\nresult: {result}");
         failure(&result);
@@ -1860,7 +1830,7 @@ async fn spec_mcp_enforces_allow_repo_for_request_cwd() -> TestResult {
             assert_eq!(worktree_before, snapshot(&allowed_worktree));
         }
     }
-    assert_eq!(authority(&client, "spec-auth", 2000).await?["version"], "1");
+    assert_eq!(authority(&client, "spec-auth").await?["version"], "1");
     assert!(snapshot(process.path()).is_empty());
     client.close().await?;
     Ok(())
