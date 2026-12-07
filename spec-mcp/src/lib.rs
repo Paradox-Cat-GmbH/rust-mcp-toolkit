@@ -27,14 +27,10 @@ struct Cli {
 }
 #[derive(clap::Subcommand)]
 enum Action {
-    /// Succinct guide index or a selected bounded authority page; follow next_offset.
+    /// Succinct guide index or a complete selected authority.
     Help {
         #[arg(long)]
         section: Option<String>,
-        #[arg(long)]
-        offset: Option<usize>,
-        #[arg(long)]
-        limit: Option<usize>,
     },
     /// Compact capabilities with covered/uncovered counts and coverage percent (never written to generated files).
     #[command(visible_alias = "list")]
@@ -70,30 +66,19 @@ fn value(response: impl serde::Serialize) -> Value {
     serde_json::to_value(response).expect("Specification response is serializable")
 }
 
-fn help(section: Option<&str>, offset: Option<usize>, limit: Option<usize>) -> Value {
-    let error = |message: &str| json!({"issues":[{"path":"request","line":null,"rule":"help.query","message":message,"fix":"Use help without selectors for sections; select an exact section and offset/limit (1..2000 characters)."}]});
+fn help(section: Option<&str>) -> Value {
+    let error = |message: &str| json!({"issues":[{"path":"request","line":null,"rule":"help.query","message":message,"fix":"Use help without selectors for sections; select an exact section."}]});
     let Some(section) = section else {
-        if offset.is_some() || limit.is_some() {
-            return error("Paging requires a section");
-        }
-        return json!({"version":"1","sections":["spec-auth","task-auth","reconcile"],"instructions":"Use help --section SECTION to read spec-auth before repository-changing work, task-auth for optional roadmap authoring, and reconcile for the ordered audit procedure. These are help sections, not standalone commands. Agents author semantic sources directly; setup writes only activation and validate repairs only generated surfaces. Independent review, production-boundary tests and successful validation remain separate gates. Use --help and <command> --help for commands; follow selected help next_offset until null."});
+        return json!({"version":"1","sections":["spec-auth","task-auth","reconcile"],"instructions":"Use help --section SECTION to read spec-auth before repository-changing work, task-auth for optional roadmap authoring, and reconcile for the ordered audit procedure. Each selection returns the complete guide. These are help sections, not standalone commands. Agents author semantic sources directly; setup writes only activation and validate repairs only generated surfaces. Independent review, production-boundary tests and successful validation remain separate gates. Use --help and <command> --help for commands."});
     };
-    let guide = match section {
+    let mut guide = match section {
         "spec-auth" => authority::spec_auth(),
         "task-auth" => authority::task_auth(),
         "reconcile" => authority::reconcile(),
         _ => return error("Unknown help section"),
     };
-    let text = cmd_mcp::serialize_structured(&guide);
-    let total = text.chars().count();
-    let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(2000);
-    if offset >= total || !(1..=2000).contains(&limit) {
-        return error("Invalid help page range");
-    }
-    let instructions: String = text.chars().skip(offset).take(limit).collect();
-    let end = offset + instructions.chars().count();
-    json!({"version":"1","section":section,"instructions":instructions,"offset":offset,"total_chars":total,"next_offset":(end < total).then_some(end)})
+    guide["section"] = json!(section);
+    guide
 }
 
 async fn root(
@@ -161,11 +146,7 @@ pub async fn run_cli() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let allowed = normalize_allowed_repos(cli.allow_repo).map_err(anyhow::Error::msg)?;
     let result = match cli.command {
-        Action::Help {
-            section,
-            offset,
-            limit,
-        } => help(section.as_deref(), offset, limit),
+        Action::Help { section } => help(section.as_deref()),
         Action::CheckConfig => json!({"valid":true}),
         command => match root(cli.cwd.as_deref(), &allowed).await {
             Err(error) => match command {

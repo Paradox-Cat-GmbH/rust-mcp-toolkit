@@ -29,7 +29,7 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | --- | --- | --- |
 | MCP | `spec_command` (`args: string[]`) | The only tool; runs literal companion-CLI arguments, beginning with `args=["--help"]`. Replaces removed operation-specific tools; server bind, allowlist, and timeout settings are startup-only and cannot be changed in a request. |
 | Native CLI | `--help` | Print `spec-cli` usage. |
-| Native CLI | `help [--section SECTION] [--offset N] [--limit N]` | Repository-independent index or bounded authority page; sections are `spec-auth`, `task-auth`, and `reconcile`, not standalone commands. Paging requires a section, `offset` is zero-based, and `limit` is 1–2000 (default 2000); follow `next_offset` until null, retrying a truncated page with a smaller limit. Pages are complete versioned YAML authority objects; no local mirror is required. |
+| Native CLI | `help [--section SECTION]` | Repository-independent index or complete versioned authority guide; sections are `spec-auth`, `task-auth`, and `reconcile`, not standalone commands. No local mirror is required. If the client clips its display, read its saved tool output. |
 | Native CLI | `list-capabilities` / `list` | Read-only compact capability inventory with coverage; `list` is an alias, not another MCP tool. |
 | Native CLI | `list-requirements --capability-code CODE` | Read-only requirements and coverage for one exact capability code. |
 | Native CLI | `list-scenarios --requirement-code CODE` | Read-only direct scenario evidence for one exact, unambiguous requirement code. |
@@ -42,7 +42,7 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | Native CLI option | `--cwd DIR` | Select a request repository; omitted means the process working directory, and invalid paths never fall back. It is not a daemon flag; a configured server allowlist still checks each selected repository's `origin`. |
 
 ```sh
-spec-cli help --section spec-auth --limit 2000
+spec-cli help --section spec-auth
 spec-cli list-capabilities --cwd /path/to/checkout
 spec-cli list-requirements --capability-code learning --cwd /path/to/checkout
 spec-cli list-scenarios --requirement-code LEARN-001 --cwd /path/to/checkout

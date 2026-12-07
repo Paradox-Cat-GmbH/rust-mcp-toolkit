@@ -520,7 +520,7 @@ over a target repository.
 
 ### Requirement: SPEC-010 CLI frontends
 
-The package SHALL ship `spec-cli` beside `spec-mcp`, exposing offline top-level/command help, bounded focused authority and all existing discovery/setup/validation operations. Workflow authority SHALL be available only through `help --section SECTION`; top-level help SHALL lead to `help`, whose index lists `spec-auth`, `task-auth` and `reconcile`. Those section names SHALL NOT be standalone commands or compatibility aliases. MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Selected authority pages SHALL expose offsets, total character counts and nullable next offsets, with at most 2000 characters per page and no local-mirror prerequisite. Reconstructed pages SHALL retain the complete versioned authority values, including bootstrap/evidence examples and the validation contract.
+The package SHALL ship `spec-cli` beside `spec-mcp`, exposing offline top-level/command help, complete focused authority and all existing discovery/setup/validation operations. Workflow authority SHALL be available only through `help --section SECTION`; top-level help SHALL lead to `help`, whose index lists `spec-auth`, `task-auth` and `reconcile`. Those section names SHALL NOT be standalone commands or compatibility aliases. MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Each selected authority SHALL return its complete versioned structured guide in one request, including applicable bootstrap/evidence examples and validation contract, without pagination options or metadata and without a local-mirror prerequisite. The shared tool output safety ceiling remains applicable.
 
 #### Scenario: (SPEC-010-a) CLI and MCP command interfaces
 - **WHEN** clients use native authority help and the MCP command adapter
@@ -529,8 +529,8 @@ The package SHALL ship `spec-cli` beside `spec-mcp`, exposing offline top-level/
 - **Tests:** [CLI contract](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (SPEC-010-b) Focused authority retrieval
-- **WHEN** clients select each authority through bounded help pages or supply invalid guide/page selectors
-- **THEN** pages reconstruct exact complete deployed authority values, including examples and the validation contract, with explicit progress/completeness metadata, and invalid inputs return actionable issues without local mirrors or repository mutation
+- **WHEN** clients select each authority through CLI or MCP help or supply invalid section or removed pagination options
+- **THEN** each request returns the complete versioned structured guide, including applicable examples and validation contract, without pagination metadata, and invalid inputs fail explicitly without local mirrors or repository mutation
 - **Implementation:** [Focused CLI help](../../spec-mcp/src/lib.rs), [Bundled authorities](../../spec-mcp/src/authority.rs)
 - **Tests:** [Authority discovery](../../spec-mcp/tests/e2e_stdio.rs)
 
