@@ -221,20 +221,7 @@ impl Harness {
     }
 }
 
-// Requirement: (GHMCP-016) | specs/github-mcp/spec.md#requirement-ghmcp-016-local-pr-diff-links
-// Diff links are generated locally from exact path bytes.
-// Scenario: (GHMCP-016-a) | specs/github-mcp/spec.md#scenario-exact-public-diff-link
-// The requested public URL is exact and gh is not called.
-// Scenario: (GHMCP-016-b) | specs/github-mcp/spec.md#scenario-enterprise-and-anchor-modes
-// Enterprise URLs support file and old-side anchors.
-// Scenario: (GHMCP-016-c) | specs/github-mcp/spec.md#scenario-invalid-link-requests
-// Invalid arguments and attachment and fixed-repo misuse are rejected.
-// Proves: link construction and validation through the production stdio boundary.
-// Flow: start servers, request links and invalid variants, inspect results and gh log.
-#[tokio::test]
-async fn local_pr_diff_links() {
-    let h = Harness::start(false, true).await;
-    let path = "abc";
+async fn assert_diff_link_urls(h: &Harness, path: &str) {
     let result = h
         .call(
             "pr-diff-link",
@@ -290,6 +277,23 @@ async fn local_pr_diff_links() {
             )]
         );
     }
+}
+
+// Requirement: (GHMCP-016) | specs/github-mcp/spec.md#requirement-ghmcp-016-local-pr-diff-links
+// Diff links are generated locally from exact path bytes.
+// Scenario: (GHMCP-016-a) | specs/github-mcp/spec.md#scenario-exact-public-diff-link
+// The requested public URL is exact and gh is not called.
+// Scenario: (GHMCP-016-b) | specs/github-mcp/spec.md#scenario-enterprise-and-anchor-modes
+// Enterprise URLs support file and old-side anchors.
+// Scenario: (GHMCP-016-c) | specs/github-mcp/spec.md#scenario-invalid-link-requests
+// Invalid arguments and attachment and fixed-repo misuse are rejected.
+// Proves: link construction and validation through the production stdio boundary.
+// Flow: start servers, request links and invalid variants, inspect results and gh log.
+#[tokio::test]
+async fn local_pr_diff_links() {
+    let h = Harness::start(false, true).await;
+    let path = "abc";
+    assert_diff_link_urls(&h, path).await;
     for args in [
         json!(["0", path]),
         json!(["x", path]),
@@ -368,31 +372,7 @@ async fn local_pr_diff_links() {
     fixed.close().await;
 }
 
-// Requirement: (GHMCP-001) | specs/github-mcp/spec.md#requirement-ghmcp-001-read-only-issue-and-pr-listing
-// Native read-only commands preserve caller-selected arguments.
-// Scenario: (GHMCP-001-a) | specs/github-mcp/spec.md#scenario-open-issues-are-listed-with-caller-selected-filters
-// Listing uses the supplied filters without injecting exclusions or defaults.
-// Scenario: (GHMCP-001-b) | specs/github-mcp/spec.md#scenario-pr-inspection-uses-native-options
-// All supported read actions run without write access.
-// Scenario: (GHMCP-001-c) | specs/github-mcp/spec.md#scenario-listing-works-without-write-mode
-// Public GitHub reads need neither write mode nor an allow-list.
-// Requirement: (GHMCP-009) | specs/github-mcp/spec.md#requirement-ghmcp-009-command-and-argument-safety
-// Discovery exposes a single native command tool with help.
-// Scenario: (GHMCP-009-e) | specs/github-mcp/spec.md#scenario-exactly-two-tools-are-exposed
-// Exactly gh_command and pr_merge_watch are advertised in that order.
-// Requirement: (TRANS-001) | specs/transport/spec.md#requirement-trans-001-stdio-default-transport
-// The real binary serves MCP over stdio.
-// Scenario: (TRANS-001-a) | specs/transport/spec.md#scenario-a-server-started-without-bind-serves-over-stdio
-// The client launches without --bind.
-// Requirement: (GHMCP-011) | specs/github-mcp/spec.md#requirement-ghmcp-011-startup-fixed-repository-targeting
-// Without --fixed-repo, request targeting retains its existing behavior.
-// Scenario: (GHMCP-011-d) | specs/github-mcp/spec.md#scenario-default-repository-resolution-is-unchanged
-// Explicit request repos and omitted repos resolved from cwd origin remain supported.
-// Proves: Native read commands are workflow-free, discoverable and read-only, while default repository targeting stays unchanged.
-// Flow: Start stdio with fake gh, inspect tools/help, call reads with an explicit repo and an omitted repo resolved from cwd origin, inspect literal argv and cwd, close.
-#[tokio::test]
-async fn native_read_commands_and_discovery() {
-    let h = Harness::start(false, false).await;
+async fn assert_native_discovery(h: &Harness) {
     let tools = h
         .client
         .peer()
@@ -443,6 +423,34 @@ async fn native_read_commands_and_discovery() {
         assert!(policy.contains(text), "{text}");
     }
     assert!(h.log().is_empty());
+}
+
+// Requirement: (GHMCP-001) | specs/github-mcp/spec.md#requirement-ghmcp-001-read-only-issue-and-pr-listing
+// Native read-only commands preserve caller-selected arguments.
+// Scenario: (GHMCP-001-a) | specs/github-mcp/spec.md#scenario-open-issues-are-listed-with-caller-selected-filters
+// Listing uses the supplied filters without injecting exclusions or defaults.
+// Scenario: (GHMCP-001-b) | specs/github-mcp/spec.md#scenario-pr-inspection-uses-native-options
+// All supported read actions run without write access.
+// Scenario: (GHMCP-001-c) | specs/github-mcp/spec.md#scenario-listing-works-without-write-mode
+// Public GitHub reads need neither write mode nor an allow-list.
+// Requirement: (GHMCP-009) | specs/github-mcp/spec.md#requirement-ghmcp-009-command-and-argument-safety
+// Discovery exposes a single native command tool with help.
+// Scenario: (GHMCP-009-e) | specs/github-mcp/spec.md#scenario-exactly-two-tools-are-exposed
+// Exactly gh_command and pr_merge_watch are advertised in that order.
+// Requirement: (TRANS-001) | specs/transport/spec.md#requirement-trans-001-stdio-default-transport
+// The real binary serves MCP over stdio.
+// Scenario: (TRANS-001-a) | specs/transport/spec.md#scenario-a-server-started-without-bind-serves-over-stdio
+// The client launches without --bind.
+// Requirement: (GHMCP-011) | specs/github-mcp/spec.md#requirement-ghmcp-011-startup-fixed-repository-targeting
+// Without --fixed-repo, request targeting retains its existing behavior.
+// Scenario: (GHMCP-011-d) | specs/github-mcp/spec.md#scenario-default-repository-resolution-is-unchanged
+// Explicit request repos and omitted repos resolved from cwd origin remain supported.
+// Proves: Native read commands are workflow-free, discoverable and read-only, while default repository targeting stays unchanged.
+// Flow: Start stdio with fake gh, inspect tools/help, call reads with an explicit repo and an omitted repo resolved from cwd origin, inspect literal argv and cwd, close.
+#[tokio::test]
+async fn native_read_commands_and_discovery() {
+    let h = Harness::start(false, false).await;
+    assert_native_discovery(&h).await;
     std::fs::write(
         h.root.path().join("git"),
         "#!/bin/sh\nprintf 'GIT\\n' >> \"$GIT_RECORD\"\nprintf '%s\\n' 'git@SYNTHETIC_HOST.INVALID:SYNTHETIC_OWNER/SYNTHETIC_REPO.git'\n",
