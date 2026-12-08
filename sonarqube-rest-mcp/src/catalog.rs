@@ -111,6 +111,13 @@ fn identifier(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
+fn parameter_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 fn unsafe_query(s: &str) -> bool {
     matches!(
         s.to_ascii_lowercase().as_str(),
@@ -198,7 +205,7 @@ fn safe_path(path: &str) -> bool {
 pub(crate) fn preflight(path: &str, query: &BTreeMap<String, String>) -> Result<(), String> {
     if !safe_path(path)
         || query.iter().any(|(k, v)| {
-            !identifier(k)
+            !parameter_key(k)
                 || unsafe_query(k)
                 || v.is_empty()
                 || v.len() > 8192
@@ -274,7 +281,7 @@ pub(crate) fn project(bytes: &[u8]) -> anyhow::Result<Snapshot> {
             {
                 for crate::JsonObject(param) in action.params {
                     let key = &param.key;
-                    anyhow::ensure!(identifier(key), "Invalid parameter key");
+                    anyhow::ensure!(parameter_key(key), "Invalid parameter key");
                     anyhow::ensure!(keys.insert(key.to_owned()), "Duplicate parameter key");
                     anyhow::ensure!(
                         param.internal.valid_boolean() && param.required.valid_boolean(),
@@ -323,7 +330,7 @@ pub(crate) fn read_snapshot(bytes: &[u8]) -> anyhow::Result<Snapshot> {
                 .required
                 .iter()
                 .chain(&route.optional)
-                .all(|k| identifier(k) && !unsafe_query(k))),
+                .all(|k| parameter_key(k) && !unsafe_query(k))),
         "Invalid catalog snapshot"
     );
     Ok(snapshot)
