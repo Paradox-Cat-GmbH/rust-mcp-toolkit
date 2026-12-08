@@ -427,19 +427,11 @@ async fn repository_watch_scans_pages_and_delivers_across_stream_disconnects() {
     let listed = client.list_tools().await;
     assert!(listed.get("error").is_none(), "{listed}");
     let tool = &listed["result"]["tools"][1];
-    let create_schemas = tool["inputSchema"]["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|schema| schema["properties"]["action"]["enum"][0] == "create")
-        .collect::<Vec<_>>();
-    assert_eq!(create_schemas.len(), 2);
-    let repository_schema = create_schemas
-        .iter()
-        .find(|schema| schema["properties"].get("pr").is_none())
-        .unwrap();
-    assert_eq!(repository_schema["required"], json!(["action", "repo"]));
-    assert!(repository_schema["properties"].get("ttl_seconds").is_none());
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["required"], json!(["action"]));
+    assert!(schema["properties"].get("repo").is_some());
+    assert!(schema["properties"].get("pr").is_some());
+    assert!(schema["properties"]["ttl_seconds"].get("default").is_none());
 
     for invalid in [
         json!({"action":"create","repo":"example-owner/example-repo","ttl_seconds":86_400}),
@@ -785,16 +777,9 @@ async fn fixed_repository_watch_schema_and_shutdown_are_process_scoped() {
         )
         .await;
     let listed = client.list_tools().await;
-    let create_schemas = listed["result"]["tools"][1]["inputSchema"]["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|schema| schema["properties"]["action"]["enum"][0] == "create")
-        .collect::<Vec<_>>();
-    assert_eq!(create_schemas.len(), 2);
-    for schema in create_schemas {
-        assert!(schema["properties"].get("repo").is_none());
-    }
+    let schema = &listed["result"]["tools"][1]["inputSchema"];
+    assert_eq!(schema["required"], json!(["action"]));
+    assert!(schema["properties"].get("repo").is_none());
 
     for repo in [json!("ghe.example/team/repo"), Value::Null] {
         let response = client

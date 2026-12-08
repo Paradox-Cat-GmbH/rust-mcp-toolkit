@@ -1,8 +1,21 @@
 # gh_command policy
 
-`command` is `issue`, `pr`, or `release`; `args` starts with an action. Use full
+Native `command` is `issue`, `pr`, or `release`; `args` starts with an action. Use full
 flags and separate literal values, never shell syntax or combined/equals/short
 options. `command="help"` returns this policy without executing gh.
+
+`command="pr-diff-link"` is local: args are a positive PR number, a canonical
+repository-relative file path, and optionally `R` or `L` followed by a positive
+line number (`R` is the new side, `L` is the old side). The URL is
+`https://HOST/OWNER/REPO/pull/PR/changes#diff-HASH` with the optional line
+suffix; PR and line numbers are rendered without leading zeroes. The file
+anchor HASH is SHA-256 of the exact UTF-8 path bytes. Empty,
+absolute, dot-segment, empty-segment and NUL-containing paths are rejected;
+case, whitespace and Unicode are preserved. Repository targeting and host
+authorization follow read commands, including fixed-repo restrictions. Supply
+an explicit `OWNER/REPO` or `HOST/OWNER/REPO` without cwd, or use startup
+`--fixed-repo`; origin lookup is never used. No gh or network request is made;
+nonempty attachments are not accepted.
 
 Read-only actions:
 - issue list: --assignee, --author, --label, --limit, --mention, --milestone,
@@ -40,8 +53,8 @@ Release access is read-only: only `release list` and `release view` are supporte
 Create, edit, delete, delete-asset, upload, download, verify-asset, raw api and
 all other release actions are blocked, even when the server starts with --write.
 
-By default, use the request's repo field (OWNER/REPO or HOST/OWNER/REPO) for
-targeting; omitted repo resolves the cwd origin. With startup --fixed-repo, every
+For native commands, use the request's repo field (OWNER/REPO or HOST/OWNER/REPO)
+for targeting; omitted repo resolves the cwd origin. With startup --fixed-repo, every
 gh command targets that canonical identity and per-call repo/cwd values are
 rejected. gh always receives canonical --repo.
 Fixed targeting does not grant write access: mutations still require --write

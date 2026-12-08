@@ -127,63 +127,25 @@ pub(crate) fn parse_request(arguments: Value) -> Result<MergeWatchAction, String
 }
 
 pub(crate) fn input_schema(fixed_repo: bool) -> Value {
-    let mut repository_create_properties = Map::new();
-    repository_create_properties
-        .insert("action".into(), json!({"type":"string", "enum":["create"]}));
+    let mut properties = Map::new();
+    properties.insert(
+        "action".into(),
+        json!({"type":"string", "enum":["create", "status", "cancel"]}),
+    );
+    properties.insert("pr".into(), json!({"type":"integer", "minimum":1, "description":"Optional for create; omit for a repository watch."}));
+    properties.insert("ttl_seconds".into(), json!({"type":"integer", "minimum":1, "maximum":MAX_TTL_SECONDS, "description":"Only for create with pr; defaults to 86400 seconds."}));
+    properties.insert("watch_id".into(), json!({"type":"string", "format":"uuid", "minLength":36, "maxLength":36, "description":"Required for status and cancel; not accepted for create."}));
     if !fixed_repo {
-        repository_create_properties.insert(
+        properties.insert(
             "repo".into(),
-            json!({"type":"string", "minLength":1, "maxLength":MAX_REPO_BYTES}),
+            json!({"type":"string", "minLength":1, "maxLength":MAX_REPO_BYTES, "description":"Required for create; not accepted for status or cancel."}),
         );
     }
-    let mut repository_create_required = vec!["action"];
-    if !fixed_repo {
-        repository_create_required.push("repo");
-    }
-
-    let mut pull_request_create_properties = repository_create_properties.clone();
-    pull_request_create_properties.insert("pr".into(), json!({"type":"integer", "minimum":1}));
-    pull_request_create_properties.insert(
-        "ttl_seconds".into(),
-        json!({"type":"integer", "minimum":1, "maximum":MAX_TTL_SECONDS, "default":DEFAULT_TTL_SECONDS}),
-    );
-    let mut pull_request_create_required = repository_create_required.clone();
-    pull_request_create_required.push("pr");
-
     json!({
         "type": "object",
-        "oneOf": [
-            {
-                "type": "object",
-                "properties": repository_create_properties,
-                "required": repository_create_required,
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": pull_request_create_properties,
-                "required": pull_request_create_required,
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": {
-                    "action": {"type":"string", "enum":["status"]},
-                    "watch_id": {"type":"string", "format":"uuid", "minLength":36, "maxLength":36}
-                },
-                "required": ["action", "watch_id"],
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": {
-                    "action": {"type":"string", "enum":["cancel"]},
-                    "watch_id": {"type":"string", "format":"uuid", "minLength":36, "maxLength":36}
-                },
-                "required": ["action", "watch_id"],
-                "additionalProperties": false
-            }
-        ]
+        "properties": properties,
+        "required": ["action"],
+        "additionalProperties": false
     })
 }
 

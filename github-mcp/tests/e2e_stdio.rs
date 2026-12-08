@@ -221,6 +221,153 @@ impl Harness {
     }
 }
 
+// Requirement: (GHMCP-016) | specs/github-mcp/spec.md#requirement-ghmcp-016-local-pr-diff-links
+// Diff links are generated locally from exact path bytes.
+// Scenario: (GHMCP-016-a) | specs/github-mcp/spec.md#scenario-exact-public-diff-link
+// The requested public URL is exact and gh is not called.
+// Scenario: (GHMCP-016-b) | specs/github-mcp/spec.md#scenario-enterprise-and-anchor-modes
+// Enterprise URLs support file and old-side anchors.
+// Scenario: (GHMCP-016-c) | specs/github-mcp/spec.md#scenario-invalid-link-requests
+// Invalid arguments and attachment and fixed-repo misuse are rejected.
+// Proves: link construction and validation through the production stdio boundary.
+// Flow: start servers, request links and invalid variants, inspect results and gh log.
+#[tokio::test]
+async fn local_pr_diff_links() {
+    let h = Harness::start(false, true).await;
+    let path = "abc";
+    let result = h
+        .call(
+            "pr-diff-link",
+            json!(["17", path, "R7"]),
+            json!({"repo":"github.com/ExampleOwner/ExampleRepo"}),
+        )
+        .await;
+    assert_eq!(
+        result.output,
+        [
+            "https://github.com/ExampleOwner/ExampleRepo/pull/17/changes#diff-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015adR7"
+        ]
+    );
+    // Digest independently computed with Python hashlib over the UTF-8 path.
+    let nested = h
+        .call(
+            "pr-diff-link",
+            json!(["007", "nested/ é /file name.txt", "R007"]),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        nested.output,
+        [
+            "https://github.com/owner/repo/pull/7/changes#diff-cc782400ca187832671478d32b44e791d2e5d521fda6190752c6d582228867beR7"
+        ]
+    );
+    let old = h
+        .call("pr-diff-link", json!(["007", path, "L002"]), json!({}))
+        .await;
+    assert_eq!(
+        old.output,
+        [
+            "https://github.com/owner/repo/pull/7/changes#diff-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015adL2"
+        ]
+    );
+    for (line, suffix) in [(None, ""), (Some("L2"), "L2")] {
+        let mut args = vec!["17", path];
+        if let Some(line) = line {
+            args.push(line);
+        }
+        let result = h
+            .call(
+                "pr-diff-link",
+                json!(args),
+                json!({"repo":"ghe.example/owner/repo"}),
+            )
+            .await;
+        assert_eq!(
+            result.output,
+            [format!(
+                "https://ghe.example/owner/repo/pull/17/changes#diff-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad{suffix}"
+            )]
+        );
+    }
+    for args in [
+        json!(["0", path]),
+        json!(["x", path]),
+        json!(["1", ""]),
+        json!(["1", "/a"]),
+        json!(["1", "./a"]),
+        json!(["1", "a/../b"]),
+        json!(["1", "a\0b"]),
+        json!(["1", path, "R0"]),
+        json!(["1", path, "X1"]),
+        json!(["1", path, "L"]),
+        json!(["1", path, "R1", "extra"]),
+    ] {
+        assert_ne!(
+            h.call("pr-diff-link", args, json!({})).await.exit_code,
+            Some(0)
+        );
+    }
+    assert_ne!(
+        h.call(
+            "pr-diff-link",
+            json!(["1", path]),
+            json!({"attachments":["a.png"]})
+        )
+        .await
+        .exit_code,
+        Some(0)
+    );
+    let spaced = h.call("pr-diff-link", json!(["1", " é "]), json!({})).await;
+    let plain = h.call("pr-diff-link", json!(["1", "é"]), json!({})).await;
+    assert_eq!(spaced.exit_code, Some(0));
+    assert_ne!(spaced.output, plain.output);
+    assert_ne!(
+        h.call_request(json!({"command":"pr-diff-link","args":["1",path]}))
+            .await
+            .exit_code,
+        Some(0)
+    );
+    assert_ne!(
+        h.call("pr-diff-link", json!(["1", path]), json!({"cwd":"/"}))
+            .await
+            .exit_code,
+        Some(0)
+    );
+    assert_ne!(
+        h.call(
+            "pr-diff-link",
+            json!(["1", path]),
+            json!({"repo":"denied.example/owner/repo"})
+        )
+        .await
+        .exit_code,
+        Some(0)
+    );
+    assert!(h.log().is_empty());
+    assert!(h.git_log().is_empty());
+    h.close().await;
+    let fixed = Harness::start_fixed(false, false, "ghe.example/owner/repo").await;
+    assert_eq!(
+        fixed
+            .call_request(json!({"command":"pr-diff-link","args":["1",path]}))
+            .await
+            .output,
+        [
+            "https://ghe.example/owner/repo/pull/1/changes#diff-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ]
+    );
+    assert_ne!(
+        fixed
+            .call("pr-diff-link", json!(["1", path]), json!({}))
+            .await
+            .exit_code,
+        Some(0)
+    );
+    assert!(fixed.log().is_empty());
+    fixed.close().await;
+}
+
 // Requirement: (GHMCP-001) | specs/github-mcp/spec.md#requirement-ghmcp-001-read-only-issue-and-pr-listing
 // Native read-only commands preserve caller-selected arguments.
 // Scenario: (GHMCP-001-a) | specs/github-mcp/spec.md#scenario-open-issues-are-listed-with-caller-selected-filters
@@ -254,8 +401,47 @@ async fn native_read_commands_and_discovery() {
         .unwrap();
     let names: Vec<_> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(names, ["gh_command", "pr_merge_watch"]);
+    let tool = serde_json::to_value(&tools.tools[0]).unwrap();
+    let description = tool["description"].as_str().unwrap();
+    for text in [
+        "pr-diff-link",
+        "/changes#diff-",
+        "R=new",
+        "L=old",
+        "cwd origin",
+        "explicit repo",
+    ] {
+        assert!(description.contains(text), "{text}: {description}");
+    }
+    let properties = &tool["inputSchema"]["properties"];
+    for (field, text) in [
+        ("command", "pr-diff-link"),
+        ("args", "R=new"),
+        ("args", "L=old"),
+        ("cwd", "pr-diff-link"),
+        ("repo", "cwd origin"),
+        ("repo", "explicit repo"),
+    ] {
+        assert!(
+            properties[field]["description"]
+                .as_str()
+                .unwrap()
+                .contains(text),
+            "{field}: {text}"
+        );
+    }
     let help = h.call("help", json!([]), json!({})).await;
     assert!(help.is_success() && help.output.join("\n").contains("--search"));
+    let policy = help.output.join("\n");
+    for text in [
+        "/changes#diff-HASH",
+        "new side",
+        "old side",
+        "origin lookup is never used",
+        "omitted repo resolves the cwd origin",
+    ] {
+        assert!(policy.contains(text), "{text}");
+    }
     assert!(h.log().is_empty());
     std::fs::write(
         h.root.path().join("git"),
@@ -373,6 +559,11 @@ async fn release_listing_and_discovery() {
         "release list",
         "latest release",
         "release/1.2",
+        "--limit",
+        "--order",
+        "--json",
+        "--jq",
+        "--exclude-drafts",
         "--exclude-pre-releases",
     ] {
         assert!(schema.contains(fragment), "missing {fragment}: {schema}");
