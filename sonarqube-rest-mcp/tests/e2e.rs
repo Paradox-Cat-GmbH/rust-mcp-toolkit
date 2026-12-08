@@ -149,7 +149,8 @@ impl Fixture {
                         }
                         let document = metadata.unwrap_or_else(|| {
                             json!({"webServices":[
-                                {"path":"api/projects","actions":[{"key":"search","description":"fixture description","post":false,"params":[{"key":"q"},{"key":"p"},{"key":"ps"},{"key":"force"},{"key":"secret","internal":true}]},{"key":"delete","post":false}]},
+                                {"path":"api/projects","actions":[{"key":"search","description":"fixture description","post":false,"params":[{"key":"q"},{"key":"p"},{"key":"ps"},{"key":"filter-1.0"},{"key":"filter-2.0"},{"key":"category-1.0"},{"key":"force"},{"key":"secret","internal":true}]},{"key":"delete","post":false},{"key":"search.dotted","post":false}]},
+                                {"path":"api/projects.dotted","actions":[{"key":"search","post":false}]},
                                 {"path":"api/metrics","actions":[{"key":"search","post":false,"params":[{"key":"metricQuery"},{"key":"requiredValue","required":true}]}]},
                                 {"path":"api/qualityprofiles","actions":[{"key":"export","post":false,"params":[{"key":"language","required":true}]}]},
                                 {"path":"api/nested/controller","actions":[{"key":"search","post":false,"params":[{"key":"q"}]}]},
@@ -352,13 +353,13 @@ fn assert_metadata(request: &str) {
 // The daemon serves MCP over stdio when no bind is configured.
 // Scenario: (TRANS-001-a) | specs/transport/spec.md#scenario-a-server-started-without-bind-serves-over-stdio
 // A stdio client executes authenticated commands without specifying a bind.
-// Proves: advertised public paths return complete JSON and receive exact authenticated queries.
+// Proves: advertised public paths, including dotted parameter keys, receive exact authenticated queries and return complete JSON.
 // Flow: call every path over stdio, inspect payloads and verify ordered metadata, preflight and read requests.
 #[tokio::test]
 async fn authenticated_encoded_reads() {
     let fixture = Fixture::start().await;
     let client = fixture.client(false).await;
-    let cases: [(&str, &[&str]); 12] = [
+    let cases: [(&str, &[&str]); 13] = [
         ("/api/qualityprofiles/export", &["language=rust"]),
         ("/api/nested/controller/search", &["q=nested"]),
         (
@@ -366,6 +367,14 @@ async fn authenticated_encoded_reads() {
             &["metricQuery=a & b/λ", "requiredValue=yes"],
         ),
         ("/api/projects/search", &["q=a & b/λ", "p=2", "ps=10"]),
+        (
+            "/api/projects/search",
+            &[
+                "filter-1.0=first & λ",
+                "filter-2.0=second/value",
+                "category-1.0=third+value",
+            ],
+        ),
         (
             "/api/measures/component",
             &[
@@ -456,7 +465,7 @@ async fn authenticated_encoded_reads() {
 // Rejected inputs cannot reach target actions.
 // Scenario: (SONAR-001-b) | specs/sonarqube/spec.md#scenario-unsafe-requests-rejected
 // Invalid paths, queries and configuration overrides are checked over stdio.
-// Proves: unsafe requests cause at most metadata traffic, with obvious unsafe inputs rejected locally.
+// Proves: unknown dotted keys cannot reach targets; malformed, duplicate and dotted-route inputs fail locally.
 // Flow: invoke invalid commands against the production daemon and inspect each TLS request log delta.
 #[tokio::test]
 async fn unsafe_requests_rejected() {
@@ -472,6 +481,8 @@ async fn unsafe_requests_rejected() {
         vec!["get", "--path", "/api/probe/missing"],
         vec!["get", "--path", "/api/probe/malformed"],
         vec!["get", "--path", "/api/unknown/search"],
+        vec!["get", "--path", "/api/projects.dotted/search"],
+        vec!["get", "--path", "/api/projects/search.dotted"],
         vec![
             "get",
             "--path",
@@ -542,6 +553,29 @@ async fn unsafe_requests_rejected() {
             "/api/projects/search",
             "--query",
             "unknown=x",
+        ],
+        vec![
+            "get",
+            "--path",
+            "/api/projects/search",
+            "--query",
+            "unknown.dotted=x",
+        ],
+        vec![
+            "get",
+            "--path",
+            "/api/projects/search",
+            "--query",
+            "bad/key=x",
+        ],
+        vec![
+            "get",
+            "--path",
+            "/api/projects/search",
+            "--query",
+            "filter-1.0=a",
+            "--query",
+            "filter-1.0=b",
         ],
         vec![
             "get",
@@ -674,8 +708,15 @@ async fn unsafe_requests_rejected() {
             || args.contains(&"/api/issues/do_transition")
             || args.contains(&"force=true")
             || args.contains(&"https://other.example/api/projects/search")
+            || args.contains(&"/api/projects.dotted/search")
+            || args.contains(&"/api/projects/search.dotted")
+            || args.contains(&"bad/key=x")
+            || args.contains(&"filter-1.0=a")
         {
             assert_eq!(requests.len(), before, "{args:?}");
+        }
+        if args.contains(&"unknown.dotted=x") {
+            assert_eq!(requests.len(), before + 1, "{args:?}");
         }
     }
 }
@@ -798,7 +839,7 @@ async fn issue_search_requires_supported_scope_alias() {
         json!({"routes":{
             "/api/issues/search":{"description":"","required":[],"optional":["componentKeys"]},
             "/api/forged/search":{"description":"","required":[],"optional":[]},
-            "/api/projects/search":{"description":"","required":[],"optional":["forged"]}
+            "/api/projects/search":{"description":"","required":[],"optional":["forged","forged.dotted"]}
         }})
         .to_string(),
     )
@@ -824,6 +865,7 @@ async fn issue_search_requires_supported_scope_alias() {
     for (path, query) in [
         ("/api/forged/search", None),
         ("/api/projects/search", Some("forged=x")),
+        ("/api/projects/search", Some("forged.dotted=x")),
     ] {
         let mut command = fixture.command(false, true);
         command
@@ -837,7 +879,7 @@ async fn issue_search_requires_supported_scope_alias() {
         assert!(!output.status.success(), "{}", text(&output));
     }
     let requests = fixture.requests();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     for request in &requests {
         assert_metadata(request);
     }
@@ -1045,7 +1087,7 @@ async fn duplicate_authorization_fields_rejected() {
 // Startup discovery is not execution authority.
 // Scenario: (SONAR-002-a) | specs/sonarqube/spec.md#scenario-snapshot-cannot-grant-routes
 // Repeated discovery and GET calls use pinned CA bytes.
-// Proves: execution fetches live metadata even when a discovery snapshot exists.
+// Proves: dotted public parameters survive snapshot discovery while execution still fetches live metadata.
 // Flow: replace the CA file during startup, call catalog and GET, and inspect authenticated requests.
 #[tokio::test]
 async fn snapshot_cannot_grant_routes() {
@@ -1060,6 +1102,20 @@ async fn snapshot_cannot_grant_routes() {
         assert!(
             catalog.to_string().contains("fixture description"),
             "{catalog}"
+        );
+        let optional = catalog["endpoint"]["optional_query"].as_array().unwrap();
+        for key in ["filter-1.0", "filter-2.0", "category-1.0"] {
+            assert!(optional.contains(&json!(key)), "{catalog}");
+        }
+        assert!(!optional.contains(&json!("force")));
+        assert!(!optional.contains(&json!("secret")));
+    }
+    for path in ["/api/projects.dotted/search", "/api/projects/search.dotted"] {
+        assert!(
+            call(&client, &["catalog", "--path", path])
+                .await
+                .get("error")
+                .is_some()
         );
     }
     assert_eq!(fixture.requests().len(), 1);
@@ -1196,7 +1252,7 @@ async fn source_origin_and_standalone_behavior() {
 // Native metadata must validate nested service and action objects.
 // Scenario: (SONAR-002-c) | specs/sonarqube/spec.md#scenario-malformed-nested-metadata
 // Both standalone and daemon startup receive malformed nested JSON over authenticated TLS.
-// Proves: null services, null actions, and non-string approved descriptions fail without panic or secret disclosure.
+// Proves: malformed nested metadata and invalid or duplicate parameter keys fail without panic or secret disclosure.
 // Flow: serve each malformed document, invoke check-config and daemon startup, inspect exits, output and requests.
 #[tokio::test]
 async fn malformed_nested_metadata() {
@@ -1204,6 +1260,8 @@ async fn malformed_nested_metadata() {
         json!({"webServices":[null]}),
         json!({"webServices":[{"path":"api/projects","actions":[null]}]}),
         json!({"webServices":[{"path":"api/projects","actions":[{"key":"search","post":false,"description":42}]}]}),
+        json!({"webServices":[{"path":"api/projects","actions":[{"key":"search","post":false,"params":[{"key":"bad/key"}]}]}]}),
+        json!({"webServices":[{"path":"api/projects","actions":[{"key":"search","post":false,"params":[{"key":"filter-1.0"},{"key":"filter-1.0"}]}]}]}),
     ] {
         let fixture = Fixture::with_metadata(Some(document)).await;
         let source = format!("{}/api/webservices/list", fixture.site);
@@ -1222,14 +1280,15 @@ async fn malformed_nested_metadata() {
             assert!(!diagnostic.contains(TOKEN));
             assert!(!diagnostic.contains("panicked"), "{diagnostic}");
             assert!(
-                diagnostic.to_lowercase().contains("invalid"),
+                diagnostic.to_lowercase().contains("invalid")
+                    || diagnostic.to_lowercase().contains("duplicate"),
                 "{diagnostic}"
             );
         }
         let requests = fixture.requests();
         assert_eq!(requests.len(), 2);
         for request in &requests {
-            assert_auth(request);
+            assert_metadata(request);
         }
     }
 }

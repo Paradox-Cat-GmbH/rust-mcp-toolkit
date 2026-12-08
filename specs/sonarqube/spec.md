@@ -28,14 +28,16 @@ The issue scope SHALL be exactly one of `components` or `componentKeys`, contain
 
 Requests SHALL use GET over verified HTTPS against the startup bare origin, with startup `SONARQUBE_API_TOKEN` authentication, optional additional CA trust, and redirects, proxies and retries disabled. Successful complete JSON and supported UTF-8 text including XML SHALL be returned under `data`; decoded string values and keys SHALL have the token redacted and redaction collisions SHALL fail closed. HTTP failures SHALL NOT disclose upstream error bodies. A shared bounded deadline SHALL cover request and body processing, including metadata fetch, project preflight and target request under one overall deadline, and response size SHALL be bounded; incomplete or oversized responses SHALL fail rather than return partial success.
 
+Documented public parameter names containing ASCII dots SHALL be preserved exactly in discovery and forwarded queries. This parameter-name support SHALL NOT permit dotted route segments or authorize parameters absent from live metadata.
+
 #### Scenario: (SONAR-001-a) Authenticated encoded reads
 - **WHEN** a client invokes approved reads with structured query values
-- **THEN** the fixture observes each authenticated GET with correctly encoded query values, including nested routes, metadata verification and project preflight before each issue search, and the client receives complete JSON or inert XML text without the token
+- **THEN** the fixture observes each authenticated GET with exact parameter names including dotted names and correctly encoded query values, including nested routes, metadata verification and project preflight before each issue search, and the client receives complete JSON or inert XML text without the token
 - **Implementation:** [`native`](../../sonarqube-rest-mcp/src/lib.rs), [`Client::get`](../../sonarqube-rest-mcp/src/rest.rs)
 - **Tests:** [`authenticated_encoded_reads`](../../sonarqube-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (SONAR-001-b) Unsafe requests rejected
-- **WHEN** a client requests unknown routes or queries, conflicting or duplicate parameters, or per-call overrides
+- **WHEN** a client requests unknown routes or queries including dotted keys absent from metadata, dotted route segments, malformed keys, conflicting or duplicate parameters, or per-call overrides
 - **THEN** the request fails before target HTTP; obvious unsafe inputs fail before metadata HTTP
 - **Implementation:** [`authorize`](../../sonarqube-rest-mcp/src/catalog.rs), [`native`](../../sonarqube-rest-mcp/src/lib.rs)
 - **Tests:** [`unsafe_requests_rejected`](../../sonarqube-rest-mcp/tests/e2e.rs)
@@ -88,7 +90,7 @@ Offline catalog SHALL work without a site or token and return empty discovery. A
 
 #### Scenario: (SONAR-002-a) Snapshot cannot grant routes
 - **WHEN** a daemon starts with a native metadata source advertising approved and unapproved actions and parameters, the CA pathname changes during the metadata response, and clients call catalog and get or attempt snapshot overrides
-- **THEN** the authenticated source is fetched for discovery and live for each GET, descriptions are available for discovery, and permitted GETs succeed using pinned CA bytes while forbidden operations and snapshot overrides are rejected
+- **THEN** the authenticated source is fetched for discovery and live for each GET, descriptions and dotted public parameter names are available for discovery, and permitted GETs succeed using pinned CA bytes while forbidden operations, dotted routes and snapshot overrides are rejected
 - **Implementation:** [`daemon`](../../sonarqube-rest-mcp/src/lib.rs), [`respond`](../../sonarqube-rest-mcp/src/catalog.rs)
 - **Tests:** [`snapshot_cannot_grant_routes`](../../sonarqube-rest-mcp/tests/e2e.rs)
 
@@ -99,7 +101,7 @@ Offline catalog SHALL work without a site or token and return empty discovery. A
 - **Tests:** [`source_origin_and_standalone_behavior`](../../sonarqube-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (SONAR-002-c) Malformed nested metadata
-- **WHEN** native metadata contains null service or action entries, a non-string approved action description, or positional arrays instead of envelope, service, action or parameter objects
+- **WHEN** native metadata contains null service or action entries, a non-string approved action description, invalid or duplicate parameter keys, or positional arrays instead of envelope, service, action or parameter objects
 - **THEN** malformed metadata is rejected without panic, token disclosure, or target HTTP
 - **Implementation:** [`project`](../../sonarqube-rest-mcp/src/catalog.rs), [`document`](../../sonarqube-rest-mcp/src/lib.rs)
 - **Tests:** [`malformed_nested_metadata`](../../sonarqube-rest-mcp/tests/e2e.rs), [`positional_native_metadata_rejected`](../../sonarqube-rest-mcp/tests/e2e.rs)
