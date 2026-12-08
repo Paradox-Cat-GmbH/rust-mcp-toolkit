@@ -22,6 +22,7 @@ libc = "0.2"
 tempfile = "3.27"
 tokio-util = "0.7"
 uuid = { version = "1.23.3", features = ["v4"] }
+sha2 = "0.11"
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["default", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }

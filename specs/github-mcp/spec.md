@@ -17,6 +17,7 @@ environment, never in process arguments. Confined attachments use native
 
 | Requirement | Scenarios |
 | --- | ---: |
+| [GHMCP-016 Local PR diff links](#requirement-ghmcp-016-local-pr-diff-links) | 3 |
 | [GHMCP-001 Read-only issue and PR listing](#requirement-ghmcp-001-read-only-issue-and-pr-listing) | 3 |
 | [GHMCP-002 Write operations require --write and an exact allow-listed repository](#requirement-ghmcp-002-write-operations-require-write-and-an-exact-allow-listed-repository) | 7 |
 | [GHMCP-003 Literal PR create and description-update arguments](#requirement-ghmcp-003-literal-pr-create-and-description-update-arguments) | 5 |
@@ -33,6 +34,36 @@ environment, never in process arguments. Confined attachments use native
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
 ## Requirements
+
+### Requirement: GHMCP-016 Local PR diff links
+`gh_command` with command `pr-diff-link` SHALL construct a GitHub changes URL
+locally as `https://HOST/OWNER/REPO/pull/PR/changes#diff-HASH`, where HASH is
+the SHA-256 of the exact UTF-8 repository-relative path. An optional positive
+line suffix uses R for the new side or L for the old side. PR and line numbers
+SHALL be rendered without leading zeroes. Unlike native commands, which may
+resolve an omitted repository from cwd origin, this command requires an explicit
+repository or startup fixed repository and SHALL NOT accept cwd or resolve origin.
+Read host authorization and fixed-repository override restrictions apply.
+Invalid selectors, noncanonical paths and nonempty attachments SHALL be rejected.
+No gh or network request is made.
+
+#### Scenario: (GHMCP-016-a) Exact public diff link
+- **WHEN** a client supplies a PR number, a synthetic file path and a right-side line
+- **THEN** the exact GitHub URL and file and line anchor are returned without invoking gh
+- **Implementation:** [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`local_pr_diff_links`](../../github-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (GHMCP-016-b) Enterprise and anchor modes
+- **WHEN** an authorized enterprise repository is targeted with no line or an L line
+- **THEN** the URL uses its host and the requested anchor mode
+- **Implementation:** [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`local_pr_diff_links`](../../github-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (GHMCP-016-c) Invalid link requests
+- **WHEN** a client supplies invalid arguments, attachments, or fixed-repository overrides
+- **THEN** the request fails without invoking gh
+- **Implementation:** [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`local_pr_diff_links`](../../github-mcp/tests/e2e_stdio.rs)
 
 ### Requirement: GHMCP-001 Read-only issue and PR listing
 `gh_command(command="issue"|"pr", args=[action, ...]) SHALL execute supported
@@ -523,9 +554,9 @@ exactly-once or durable-replay claim.
 - **Tests:** [`native_errors_retry_then_valid_merge_is_private_and_bounded`](../../github-mcp/tests/e2e_merge_watch.rs)
 
 #### Scenario: (GHMCP-013-d) Request validation and fixed targeting fail closed
-- **WHEN** an explicit-PR request mixes action fields, omits an unfixed repo, supplies invalid PR/TTL values, or overrides a startup fixed repo
-- **THEN** the MCP call is an error before gh runs; a valid fixed-mode create uses the canonical startup target without cwd or origin inference
-- **Implementation:** [`parse_request`](../../github-mcp/src/merge_watch/api.rs), [`GitHubServer::pr_merge_watch`](../../github-mcp/src/github/handler.rs)
+- **WHEN** a client lists tools or calls the watch tool with mixed action fields, an omitted unfixed repo, invalid PR/TTL values, or a startup fixed repo override
+- **THEN** discovery exposes a closed object requiring `action`, with no top-level `oneOf`, `anyOf`, or `allOf` and no `repo` property in fixed mode; invalid calls fail before gh runs, and a valid fixed-mode create uses the canonical startup target without cwd or origin inference
+- **Implementation:** [`input_schema`](../../github-mcp/src/merge_watch/api.rs), [`parse_request`](../../github-mcp/src/merge_watch/api.rs), [`GitHubServer::pr_merge_watch`](../../github-mcp/src/github/handler.rs)
 - **Tests:** [`request_shapes_fail_closed_and_fixed_targeting_is_pinned`](../../github-mcp/tests/e2e_merge_watch.rs)
 
 #### Scenario: (GHMCP-013-e) TTL expiry stops an in-flight query

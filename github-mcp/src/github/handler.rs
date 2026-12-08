@@ -20,13 +20,14 @@ use rmcp::{
     service::{RequestContext, RoleServer},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
 
 const PREFIX: &str = "github-mcp";
-const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal args. Read-only by default; github.com reads are unrestricted, while other hosts require startup --allow-repo host authorization or --fixed-repo. Issue/pr create/edit require --write and an exact --allow-repo repository. Supports read-only release list/view: release view without a tag selects latest, or accepts one literal tag such as v1.2.3 or release/1.2; all release writes and downloads stay blocked even with --write. Startup --fixed-repo pins every gh command and rejects per-call repo/cwd overrides; it does not grant write access. command=help returns the flag policy. No forced labels, filters or quotas. Repository overrides, aliases, api, extensions, auth/config, file input, browser/editor and unknown flags are blocked. Use attachments for sandboxed native gh --attach; failures may still mutate GitHub: inspect before retrying.";
+const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal args, or locally build a pr-diff-link URL https://HOST/OWNER/REPO/pull/PR/changes#diff-HASH with optional R=new or L=old line. Native commands may resolve an omitted repo from cwd origin; pr-diff-link requires an explicit repo or --fixed-repo, never cwd or origin. Read-only by default; github.com reads are unrestricted, while other hosts require startup --allow-repo host authorization or --fixed-repo. Issue/pr create/edit require --write and an exact --allow-repo repository. Supports read-only release list/view: release view without a tag selects latest, or accepts one literal tag such as v1.2.3 or release/1.2; all release writes and downloads stay blocked even with --write. Startup --fixed-repo pins every gh command and rejects per-call repo/cwd overrides; it does not grant write access. command=help returns the flag policy. No forced labels, filters or quotas. Repository overrides, aliases, api, extensions, auth/config, file input, browser/editor and unknown flags are blocked. Use attachments for sandboxed native gh --attach; failures may still mutate GitHub: inspect before retrying.";
 const MERGE_WATCH_TOOL_DESCRIPTION: &str = "Create, inspect, or cancel an in-memory read-only merge watch. github.com watches are unrestricted; other hosts require startup --allow-repo host authorization or --fixed-repo. Omit pr to watch every newly merged PR in a repository for the lifetime of this server process; repository watches reject ttl_seconds and stay Watching after merges. Supply a positive pr for the compatible legacy single-PR watch, whose ttl_seconds defaults to 86400 and is limited to 1..=604800. Unless startup --fixed-repo is set, create requires repo; fixed mode rejects every request repo field. Polls use native gh authentication and canonical repository targeting. Matching merges are pushed on github.pr.merged Events streams. Different create calls receive independent repository-watch IDs; disconnecting a stream or session does not cancel a watch. Watches are lost on restart and never merge.";
 
 pub(crate) struct GitHubServer {
@@ -63,13 +64,13 @@ impl Clone for GitHubServer {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GhCommandRequest {
-    /// Native gh command family: issue, pr, or release. Only release list/view are supported; all release mutations are blocked.
+    /// Native gh command family issue, pr, release, or local pr-diff-link; help returns policy.
     command: String,
-    /// Action then literal arguments. Release list accepts --limit, --order, --json, --jq, --exclude-drafts, --exclude-pre-releases. Release view accepts --json/--jq and optionally one literal tag (e.g. v1.2.3 or release/1.2); no tag selects the latest release. Release URLs, extra positionals, and all release writes/downloads are blocked, even with --write. Issue/PR view/edit/diff/checks require positive numeric selectors. Full flags only; no shell, overrides, file input, editor, browser, templates or raw --attach. Use help for the complete policy.
+    /// Native action then literal arguments; pr-diff-link takes positive PR, exact relative path, optional R=new or L=old positive line. Read-only release list supports --limit, --order, --json, --jq, --exclude-drafts, --exclude-pre-releases; release view selects the latest release or a literal tag such as release/1.2. Full flags only; use help for complete policy.
     args: Option<Vec<String>>,
-    /// Optional directory to run gh in; invalid directories fail without fallback. Unavailable with startup --fixed-repo.
+    /// Native gh working directory; invalid directories fail without fallback. Not accepted by pr-diff-link or with --fixed-repo.
     cwd: Option<String>,
-    /// OWNER/REPO or HOST/OWNER/REPO. Writes require an exact --allow-repo match; non-github.com reads require an --allow-repo entry on that host. Omitted repo resolves the cwd origin. Unavailable with startup --fixed-repo.
+    /// OWNER/REPO or HOST/OWNER/REPO. Native commands resolve omitted repo from cwd origin; pr-diff-link requires explicit repo unless --fixed-repo is set. Writes require exact authorization; non-github.com reads require host authorization. Unavailable with --fixed-repo.
     repo: Option<String>,
     /// Relative screenshot/video paths beneath --upload-root, staged for native gh --attach (gh 2.99.0+, github.com, normal authentication with repository write access). Only issue create, pr create/edit with --body. png/jpg/jpeg/gif/webp/mp4/mov/webm; 5 files, 25 MiB each, 50 MiB total. No URLs or PATH#alt-text syntax. Partial failures may still mutate GitHub; inspect before retrying.
     attachments: Option<Vec<String>>,
@@ -117,6 +118,9 @@ impl GitHubServer {
                 exit_code: Some(0),
                 ..CmdResult::default()
             });
+        }
+        if request.command == "pr-diff-link" {
+            return serialize_bounded(self.pr_diff_link(&request).unwrap_or_else(CmdResult::err));
         }
         let (write, has_body) = match check_gh_safety(&request.command, args) {
             Ok(write) => write,
@@ -193,6 +197,58 @@ impl GitHubServer {
         )
     }
 
+    fn pr_diff_link(&self, request: &GhCommandRequest) -> Result<CmdResult, String> {
+        let args = request.args.as_deref().unwrap_or_default();
+        validate_diff_link_args(args)?;
+        let identity = if let Some(repo) = &self.fixed_repo {
+            repo.to_string()
+        } else {
+            let invalid = || {
+                "pr-diff-link requires an explicit OWNER/REPO or HOST/OWNER/REPO and no cwd"
+                    .to_string()
+            };
+            if request.cwd.is_some() {
+                return Err(invalid());
+            }
+            let input = request.repo.as_deref().ok_or_else(invalid)?;
+            let parts: Vec<_> = input.split('/').collect();
+            let (spelling, owner, name) = match parts.as_slice() {
+                [owner, name] => (format!("github.com/{owner}/{name}"), *owner, *name),
+                [host, owner, name] => (format!("{host}/{owner}/{name}"), *owner, *name),
+                _ => return Err(invalid()),
+            };
+            let repo = parse_allow_list(input).ok_or_else(invalid)?;
+            if !spelling.eq_ignore_ascii_case(&repo.to_string()) {
+                return Err(invalid());
+            }
+            require_allowed_read_host(&repo, &self.allowed_repos)?;
+            format!("{}/{owner}/{name}", repo.host)
+        };
+        if request
+            .attachments
+            .as_deref()
+            .is_some_and(|paths| !paths.is_empty())
+        {
+            return Err("attachments require issue create or pr create/edit with --body".into());
+        }
+        let hash = Sha256::digest(args[1].as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let line = args.get(2).map_or_else(String::new, |line| {
+            format!("{}{}", &line[..1], line[1..].parse::<u64>().unwrap())
+        });
+        let pr = args[0].parse::<u64>().unwrap();
+        Ok(CmdResult {
+            output: vec![format!(
+                "https://{identity}/pull/{}/changes#diff-{hash}{line}",
+                pr
+            )],
+            exit_code: Some(0),
+            ..CmdResult::default()
+        })
+    }
+
     async fn pr_merge_watch(&self, arguments: Value) -> CallToolResult {
         if self.fixed_repo.is_some()
             && arguments
@@ -251,6 +307,32 @@ impl GitHubServer {
         };
         watch_success(snapshot, false)
     }
+}
+
+fn validate_diff_link_args(args: &[String]) -> Result<(), String> {
+    fn positive(value: &str) -> bool {
+        !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && value.parse::<u64>().is_ok_and(|n| n > 0)
+    }
+    if !(2..=3).contains(&args.len()) || !positive(&args[0]) {
+        return Err("pr-diff-link requires a positive PR number, path, and optional line".into());
+    }
+    let path = &args[1];
+    if path.is_empty()
+        || path.contains('\0')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("pr-diff-link requires a canonical repository-relative path".into());
+    }
+    if let Some(line) = args.get(2)
+        && !line.strip_prefix(['R', 'L']).is_some_and(positive)
+    {
+        return Err("pr-diff-link line must be R or L followed by a positive integer".into());
+    }
+    Ok(())
 }
 
 impl ServerHandler for GitHubServer {

@@ -463,7 +463,7 @@ fn assert_check_interval(previous: &Value, current: &Value, configured: Duration
 // Strict actions reject mixed fields and fixed targeting rejects every request repository override.
 // Scenario: (GHMCP-013-d) | specs/github-mcp/spec.md#scenario-request-validation-and-fixed-targeting-fail-closed
 // Invalid action combinations, inferred targets, zero PRs, invalid TTLs and fixed-mode repo fields fail before native gh runs; fixed mode pins the startup identity.
-// Proves: The tool exposes exact action-specific schemas and enforces the same closed request boundary in production, including fixed-repository behavior and no cwd/origin inference.
+// Proves: The tool exposes a flat closed schema and enforces action-specific request rules in production, including fixed-repository behavior and no cwd/origin inference.
 // Flow: Use an env-cleared temporary home/config and fake-only PATH; reject representative request shapes before gh, then start fixed mode, reject repo overrides, create without repo and inspect canonical argv/schema.
 #[tokio::test]
 async fn request_shapes_fail_closed_and_fixed_targeting_is_pinned() {
@@ -480,18 +480,20 @@ async fn request_shapes_fail_closed_and_fixed_targeting_is_pinned() {
     assert_eq!(names, ["gh_command", "pr_merge_watch"]);
     let watch_tool = &tools["result"]["tools"][1];
     let schema = &watch_tool["inputSchema"];
-    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 4);
-    assert!(schema["oneOf"][0]["additionalProperties"] == false);
-    assert!(schema["oneOf"][0]["properties"].get("pr").is_none());
-    assert!(
-        schema["oneOf"][0]["properties"]
-            .get("ttl_seconds")
-            .is_none()
-    );
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["action"]));
     assert_eq!(
-        schema["oneOf"][1]["required"],
-        json!(["action", "repo", "pr"])
+        schema["properties"]["action"]["enum"],
+        json!(["create", "status", "cancel"])
     );
+    for property in ["repo", "pr", "ttl_seconds", "watch_id"] {
+        assert!(schema["properties"].get(property).is_some());
+    }
+    assert!(schema["properties"]["ttl_seconds"].get("default").is_none());
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        assert!(schema.get(keyword).is_none());
+    }
 
     for invalid in [
         json!({"action":"other"}),
@@ -520,8 +522,13 @@ async fn request_shapes_fail_closed_and_fixed_targeting_is_pinned() {
         )
         .await;
     let fixed_tools = fixed.list_tools().await;
-    let fixed_schema = &fixed_tools["result"]["tools"][1]["inputSchema"]["oneOf"][0]["properties"];
-    assert!(fixed_schema.get("repo").is_none());
+    let fixed_schema = &fixed_tools["result"]["tools"][1]["inputSchema"];
+    assert!(fixed_schema["properties"].get("repo").is_none());
+    assert_eq!(fixed_schema["required"], json!(["action"]));
+    assert_eq!(fixed_schema["additionalProperties"], false);
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        assert!(fixed_schema.get(keyword).is_none());
+    }
     for repo in [json!("ghe.example/team/repo"), Value::Null] {
         let response = fixed
             .call_tool(
