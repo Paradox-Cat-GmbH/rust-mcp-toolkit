@@ -46,7 +46,7 @@ jobs:
       - name: Rename binaries
         run: |
           mkdir "dist"
-          for bin in gerrit-rest-mcp zuul-rest-mcp confluence-rest-mcp jira-rest-mcp sonarqube-rest-mcp git-mcp github-mcp cargo-mcp gradlew-mcp rm-mcp ffmpeg-mcp spec-mcp learning-mcp confluence-cli jira-cli gerrit-cli zuul-cli sonarqube-cli learning-cli spec-cli opencode-mcp herdr-mcp; do
+          for bin in gerrit-rest-mcp zuul-rest-mcp confluence-rest-mcp jira-rest-mcp sonarqube-rest-mcp git-mcp github-mcp cargo-mcp gradlew-mcp rm-mcp ffmpeg-mcp spec-mcp learning-mcp confluence-cli jira-cli gerrit-cli zuul-cli sonarqube-cli learning-cli spec-cli opencode-mcp herdr-mcp android-cli android-mcp; do
             if [ "$RUNNER_OS" == "Windows" ]; then
               cp "target/release/$bin.exe" "dist/$bin.exe"
             else

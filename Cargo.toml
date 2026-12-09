@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "android-mcp",
     "gerrit-rest-mcp",
     "zuul-rest-mcp",
     "confluence-rest-mcp",
@@ -21,6 +22,7 @@ members = [
     "herdr-mcp",
 ]
 default-members = [
+    "android-mcp",
     "gerrit-rest-mcp",
     "zuul-rest-mcp",
     "confluence-rest-mcp",
