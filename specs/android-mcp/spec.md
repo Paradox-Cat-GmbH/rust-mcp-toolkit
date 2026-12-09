@@ -15,7 +15,7 @@ Android device and profiling tools. It does not install or vendor those tools.
 | --- | ---: |
 | [ANDROID-001 Entrypoint forwarding](#requirement-android-001-entrypoint-forwarding) | 2 |
 | [ANDROID-002 Help and setup](#requirement-android-002-help-and-setup) | 2 |
-| [ANDROID-003 Adapter contract](#requirement-android-003-adapter-contract) | 4 |
+| [ANDROID-003 Adapter contract](#requirement-android-003-adapter-contract) | 5 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -26,8 +26,11 @@ Android device and profiling tools. It does not install or vendor those tools.
 `android-cli` SHALL accept exactly the fixed external entrypoints `adb`,
 `record_android_trace`, `java_heap_dump`, `heap_profile`, `cpu_profile`, and
 `trace_processor` as its first argument. It SHALL invoke the installed matching
-entrypoint directly, forwarding subsequent arguments unchanged without host-shell
-evaluation, filtering, quoting changes, or an adb write gate. Unknown entrypoints
+entrypoint directly on Unix, forwarding subsequent arguments unchanged without
+host-shell evaluation, filtering, quoting changes, or an adb write gate. On Windows it SHALL
+invoke `adb.exe` directly and invoke each profiler or trace processor script through
+`python3.exe` or `python.exe` with the selected extensionless or `.py` script path
+followed by unchanged caller arguments. Unknown entrypoints
 SHALL be rejected without spawning a helper. Native stdout, stderr and exit status
 SHALL be preserved. External failures SHALL retain native diagnostics and include
 a generic setup hint without falsely classifying the failure as a missing dependency.
@@ -54,7 +57,9 @@ with setup guidance links to the Android profiler skill and its recording,
 environment and Perfetto setup references. It SHALL NOT install dependencies.
 Missing-dependency diagnostics SHALL point to `performance-setup`.
 Checks SHALL inspect PATH without running external commands or querying devices;
-an unrelated missing helper SHALL NOT prevent adb use. The installed skill root
+on Windows the Python check SHALL accept either `python3.exe` or `python.exe`, and
+script checks SHALL accept extensionless or `.py` names.
+An unrelated missing helper SHALL NOT prevent adb use. The installed skill root
 is an absolute directory containing `SKILL.md`, and its supplied wrapper is at
 `$SKILL_ROOT/references/perfetto/bin/trace_processor`. Upstream tools may download
 prebuilts during ordinary forwarding; setup itself SHALL NOT download anything.
@@ -106,3 +111,9 @@ descendants, device activity, or daemonized sessions, and do not guarantee rollb
 - **THEN** the direct helper is terminated and the server remains available
 - **Implementation:** [Android MCP adapter](../../android-mcp/src/lib.rs), [shared CLI wrapper](../../cmd-mcp/src/cli_wrapper.rs)
 - **Tests:** [`mcp_cancellation_reaps_helper`](../../android-mcp/tests/e2e.rs)
+
+#### Scenario: (ANDROID-003-e) Loopback HTTP serves independent sessions
+- **WHEN** two clients initialize independently at `/mcp` on a numeric loopback bind and one disconnects
+- **THEN** both discover the Android tool and execute native commands, and the remaining client continues to execute commands after the first closes
+- **Implementation:** [Android MCP adapter](../../android-mcp/src/lib.rs), [shared HTTP transport](../../cmd-mcp/src/http.rs)
+- **Tests:** [`mcp_loopback_http_sessions`](../../android-mcp/tests/e2e.rs)
