@@ -98,9 +98,8 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-fn find_on_path(name: &str) -> Option<PathBuf> {
+fn find_names_on_path(names: &[&str], eligible: fn(&Path) -> bool) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&path)
         .map(|dir| {
             if dir.as_os_str().is_empty() {
@@ -109,8 +108,30 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
                 dir
             }
         })
-        .filter_map(|dir| dir.join(&filename).canonicalize().ok())
-        .find(|path| executable(path))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .filter_map(|path| path.canonicalize().ok())
+        .find(|path| eligible(path))
+}
+
+#[cfg(not(windows))]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    find_names_on_path(&[&filename], executable)
+}
+
+#[cfg(windows)]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    match name {
+        "adb" => find_names_on_path(&["adb.exe"], executable),
+        "python3" => find_names_on_path(&["python3.exe"], executable)
+            .or_else(|| find_names_on_path(&["python.exe"], executable)),
+        _ => {
+            let python_file = format!("{name}.py");
+            find_names_on_path(&[name, &python_file], |path| {
+                path.is_file() && std::fs::File::open(path).is_ok()
+            })
+        }
+    }
 }
 
 #[expect(
@@ -129,6 +150,10 @@ fn performance_setup() -> i32 {
     }
     println!(
         "\nInstall Android SDK Platform Tools (adb), Python 3 and the four upstream capture scripts on PATH. Set SKILL_ROOT to the absolute directory containing the Android profiler SKILL.md, and put $SKILL_ROOT/references/perfetto/bin on PATH for its trace_processor wrapper."
+    );
+    #[cfg(windows)]
+    println!(
+        "On Windows, install Python 3 as python3.exe or python.exe on PATH. Helpers are Python scripts found by their extensionless names or .py names and run with that interpreter; adb.exe runs directly."
     );
     println!(
         "This check is offline and does not run the tools or inspect a device. Upstream helpers may download prebuilt artifacts on first use; this setup command does not download anything."
@@ -188,7 +213,22 @@ async fn execute(name: &str, args: &[OsString]) -> i32 {
         );
         return 1;
     };
+    #[cfg(not(windows))]
     let mut command = tokio::process::Command::new(path);
+    #[cfg(windows)]
+    let mut command = if name == "adb" {
+        tokio::process::Command::new(path)
+    } else {
+        let Some(python) = find_on_path("python3") else {
+            eprintln!(
+                "Python 3 (python3.exe or python.exe) is missing on PATH; run android-cli performance-setup for installation guidance."
+            );
+            return 1;
+        };
+        let mut command = tokio::process::Command::new(python);
+        command.arg(path);
+        command
+    };
     command
         .args(args)
         .stdin(Stdio::null())

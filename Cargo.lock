@@ -25,6 +25,7 @@ dependencies = [
  "clap",
  "cmd-mcp",
  "rmcp",
+ "serde_json",
  "tokio",
 ]
 

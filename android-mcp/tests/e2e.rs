@@ -1,5 +1,11 @@
 #![cfg(unix)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "complete HTTP session lifecycle is one end-to-end flow"
+)]
 
+use rmcp::{ServiceExt, model::CallToolRequestParams, transport::StreamableHttpClientTransport};
+use serde_json::json;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -419,4 +425,152 @@ fn mcp_rejects_non_loopback_bind() {
         assert!(!output.status.success());
         assert!(text(&output.stderr).contains("loopback"));
     }
+}
+
+// Requirement: (ANDROID-003) | specs/android-mcp/spec.md#requirement-android-003-adapter-contract
+// The Android command adapter is available over loopback HTTP.
+// Scenario: (ANDROID-003-e) | specs/android-mcp/spec.md#scenario-loopback-http-serves-independent-sessions
+// Two initialized clients discover and execute commands independently.
+// Requirement: (TRANS-002) | specs/transport/spec.md#requirement-trans-002-streamable-http-sessions-at-mcp
+// The shared HTTP transport provides independent protocol sessions.
+// Scenario: (TRANS-002-a) | specs/transport/spec.md#scenario-clients-connect-to-mcp-and-get-private-sessions
+// Closing one Android client leaves the other able to invoke commands.
+// Proves: the production loopback endpoint initializes two MCP sessions, exposes the Android tool, forwards literal native calls with their streams, rejects invalid Origin and Host headers, and keeps the remaining session usable after the first closes.
+// Flow: install a fake adb, start the real HTTP server, initialize two clients at /mcp, list tools and invoke adb, send invalid-header HTTP requests, close the first client, invoke adb through the second, inspect the fixture record, and stop the server.
+#[tokio::test]
+async fn mcp_loopback_http_sessions() {
+    let fixture = Fixture::new();
+    fixture.install();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_android-mcp"))
+        .args(["--bind", &address.to_string()])
+        .env("PATH", &fixture.0)
+        .env("ANDROID_TEST_RECORD", fixture.0.join("record"))
+        .current_dir(&fixture.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let url = format!("http://{address}/mcp");
+    let mut first = None;
+    for _ in 0..100 {
+        if let Ok(Ok(client)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            ().serve(StreamableHttpClientTransport::from_uri(url.clone())),
+        )
+        .await
+        {
+            first = Some(client);
+            break;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "HTTP server exited during startup"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let mut first = first.expect("first client initialized");
+    let mut second = tokio::time::timeout(
+        Duration::from_secs(10),
+        ().serve(StreamableHttpClientTransport::from_uri(url)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for client in [&first, &second] {
+        let tools = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.peer().list_tools(Default::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(tools.tools.len(), 1);
+        assert_eq!(tools.tools[0].name, "android_command");
+    }
+    let args = json!({"args": ["adb", "shell", "$(/bin/touch injected)"]});
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        first.peer().call_tool(
+            CallToolRequestParams::new("android_command")
+                .with_arguments(args.as_object().unwrap().clone()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let result = &result.content[0].as_text().unwrap().text;
+    assert!(
+        result.contains("exit_code: 0")
+            && result.contains("native stdout")
+            && result.contains("native stderr"),
+        "{result}"
+    );
+    let record = fs::read_to_string(fixture.0.join("record")).unwrap();
+    assert!(
+        record.ends_with("\nshell\n$(/bin/touch injected)\n"),
+        "{record}"
+    );
+    assert!(!fixture.0.join("injected").exists());
+
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"header-test","version":"1"}}}"#;
+    for (headers, expected) in [
+        (format!("Host: {address}\r\n"), "HTTP/1.1 200"),
+        (
+            format!("Host: {address}\r\nOrigin: https://example.invalid\r\n"),
+            "HTTP/1.1 4",
+        ),
+        ("Host: example.invalid\r\n".to_owned(), "HTTP/1.1 4"),
+    ] {
+        let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+        connection
+            .write_all(
+                format!("POST /mcp HTTP/1.1\r\n{headers}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{initialize}", initialize.len()).as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut status = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(connection).read_line(&mut status),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(status.starts_with(expected), "{status}");
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("record")).unwrap(),
+        record
+    );
+
+    first.close().await.unwrap();
+    let args = json!({"args": ["adb", "devices"]});
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        second.peer().call_tool(
+            CallToolRequestParams::new("android_command")
+                .with_arguments(args.as_object().unwrap().clone()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let result = &result.content[0].as_text().unwrap().text;
+    assert!(
+        result.contains("exit_code: 0") && result.contains("native stdout"),
+        "{result}"
+    );
+    assert!(
+        fs::read_to_string(fixture.0.join("record"))
+            .unwrap()
+            .ends_with("\ndevices\n")
+    );
+    second.close().await.unwrap();
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
 }

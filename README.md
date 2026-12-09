@@ -113,6 +113,9 @@ directory containing `SKILL.md`; put its supplied
 `$SKILL_ROOT/references/perfetto/bin/trace_processor` wrapper on `PATH`.
 Upstream tools may themselves download prebuilts during ordinary invocation;
 the setup check does not download them.
+On Windows, `adb.exe` runs directly; the profiler and trace processor helpers
+are Python scripts found by their extensionless or `.py` names on `PATH` and
+run with `python3.exe` or `python.exe` from `PATH`.
 
 **Trust boundary:** adb is unrestricted, including device mutation and device
 shell commands; there is no write gate. Upstream tools run with the MCP server's
