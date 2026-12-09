@@ -371,7 +371,13 @@ and report an uncertain outcome.
 
 ### Requirement: JIRA-008 JQL watches and MCP Events
 
-The daemon SHALL expose `jira_jql_watch` with exactly four closed action shapes:
+The daemon SHALL advertise `jira_jql_watch` in `tools/list` as a flat object
+schema without root `oneOf`, `anyOf` or `allOf`, closed to unknown properties.
+It SHALL require `action`, enumerate `create`, `replace`, `status` and `cancel`,
+and describe the per-action requirements for the optional-at-discovery `jql` and
+`watch_id` properties, including their applicable length bounds.
+
+At runtime the daemon SHALL accept exactly four closed action shapes:
 `create` with `jql`, `replace` with `watch_id` and `jql`, and `status` or `cancel`
 with `watch_id`. Unknown, missing or additional fields SHALL fail closed. JQL
 SHALL be nonblank, at most 8192 UTF-8 bytes and contain no control characters;
@@ -470,8 +476,8 @@ best-effort with no durable cursor replay or exactly-once client receipt
 guarantee. Jira issue content is untrusted data.
 
 #### Scenario: (JIRA-008-a) Request validation and fixed targeting
-- **WHEN** a caller supplies an unknown action or extra watch field, creates without startup Jira configuration, creates a valid quoted-JQL watch, or its initial search response has colliding redacted keys
-- **THEN** malformed controls and unconfigured creation fail without a Jira search, a valid watch uses the startup-authenticated fixed origin and summary projection and returns a token-redacted summary, and a collision aborts creation without partial matches or sensitive diagnostics
+- **WHEN** a caller lists tools, supplies an unknown action, missing or extra watch field, creates without startup Jira configuration, creates a valid quoted-JQL watch, or its initial search response has colliding redacted keys
+- **THEN** discovery returns the compatible flat schema with action guidance and bounds; malformed controls and unconfigured creation fail without a Jira search, a valid watch uses the startup-authenticated fixed origin and summary projection and returns a token-redacted summary, and a collision aborts creation without partial matches or sensitive diagnostics
 - **Implementation:** [`WatchAction`](../../jira-rest-mcp/src/jql_watch/api.rs), [fixed search](../../jira-rest-mcp/src/rest/jql.rs), [daemon](../../jira-rest-mcp/src/lib.rs)
 - **Tests:** [`request_validation_and_fixed_targeting`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
 

@@ -622,12 +622,61 @@ async fn cancel_pending_replacement(
     assert_eq!(fixture.request_count(jql), requests_after_cancel);
 }
 
+async fn assert_watch_schema(service: &Client) {
+    let tools = service.peer().list_tools(Default::default()).await.unwrap();
+    let tool = tools
+        .tools
+        .iter()
+        .find(|tool| tool.name == "jira_jql_watch")
+        .unwrap();
+    let schema = serde_json::to_value(&tool.input_schema).unwrap();
+    assert_eq!(schema["type"], "object");
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        assert!(schema.get(keyword).is_none(), "{schema}");
+    }
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["action"]));
+    assert_eq!(
+        schema["properties"]["action"]["enum"],
+        json!(["create", "replace", "status", "cancel"])
+    );
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 3);
+    for field in ["action", "jql", "watch_id"] {
+        assert_eq!(schema["properties"][field]["type"], "string");
+    }
+    assert_eq!(schema["properties"]["jql"]["minLength"], 1);
+    assert_eq!(schema["properties"]["jql"]["maxLength"], 8192);
+    assert_eq!(schema["properties"]["watch_id"]["minLength"], 36);
+    assert_eq!(schema["properties"]["watch_id"]["maxLength"], 36);
+    for (field, phrases) in [
+        (
+            "jql",
+            [
+                "required for create and replace",
+                "forbidden for status and cancel",
+            ],
+        ),
+        (
+            "watch_id",
+            [
+                "required for replace, status and cancel",
+                "forbidden for create",
+            ],
+        ),
+    ] {
+        let description = schema["properties"][field]["description"].as_str().unwrap();
+        for phrase in phrases {
+            assert!(description.contains(phrase), "{description}");
+        }
+    }
+}
+
 // Requirement: (JIRA-008) | specs/jira/spec.md#requirement-jira-008-jql-watches-and-mcp-events
-// Watch controls fail closed and search only with startup-pinned Jira configuration.
+// Discovery advertises a compatible schema; watch controls fail closed and use startup-pinned Jira configuration.
 // Scenario: (JIRA-008-a) | specs/jira/spec.md#scenario-request-validation-and-fixed-targeting
-// Representative malformed controls fail without a search; a valid query uses the fixed authenticated Jira search.
-// Proves: the production MCP boundary rejects invalid watch actions and extra fields, refuses an unconfigured search, redacts the token from one returned summary, and uses the exact fixed search parameters.
-// Flow: start the production stdio daemon and TLS Jira fixture, call invalid controls, create a quoted-JQL watch and inspect its redacted result and recorded GET, then call a second daemon without Jira startup configuration and verify no search request occurs.
+// Discovery provides a flat action schema; malformed controls fail without a search and valid queries use the fixed authenticated Jira search.
+// Proves: production discovery exposes a compatible closed schema, while runtime rejects invalid controls and uses fixed search parameters.
+// Flow: start the production stdio daemon and TLS Jira fixture, inspect tools/list, call invalid controls, create a quoted-JQL watch and inspect its redacted result and recorded GET, then verify an unconfigured daemon cannot search.
 #[tokio::test]
 async fn request_validation_and_fixed_targeting() {
     let fixture = JqlFixture::start().await;
@@ -638,14 +687,23 @@ async fn request_validation_and_fixed_targeting() {
         .await
         .expect("start configured Jira stdio client");
 
+    assert_watch_schema(&configured).await;
+
     for invalid in [
         json!({"action":"unknown","jql":"project = PRIVATE"}),
         json!({"action":"create","jql":"project = PRIVATE","extra":true}),
+        json!({"action":"create"}),
+        json!({"action":"replace","jql":"project = PRIVATE"}),
+        json!({"action":"status","watch_id":"00000000-0000-0000-0000-000000000000","jql":"project = PRIVATE"}),
     ] {
         let result = watch_raw(&configured, invalid)
             .await
             .expect("invalid watch controls return an MCP error result");
         assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(
+            tool_text(&result).contains("Invalid jira_jql_watch parameters"),
+            "{result:?}"
+        );
         assert!(!tool_text(&result).contains("PRIVATE"));
     }
     assert!(fixture.requests().is_empty(), "invalid inputs reached Jira");

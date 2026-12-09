@@ -47,38 +47,46 @@ impl JsonSchema for WatchAction {
         "WatchAction".into()
     }
 
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let mut schema = WatchActionKind::json_schema(generator);
-        let _ = schema.insert("type".into(), "object".into());
-        schema
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "replace", "status", "cancel"],
+                    "description": "Create an independent watch, replace a watch after scanning new JQL, inspect its status, or cancel it."
+                },
+                "jql": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_JQL_BYTES,
+                    "description": "JQL query; required for create and replace, forbidden for status and cancel."
+                },
+                "watch_id": {
+                    "type": "string",
+                    "minLength": 36,
+                    "maxLength": 36,
+                    "description": "Canonical watch UUID; required for replace, status and cancel, forbidden for create."
+                }
+            }
+        }))
+        .expect("watch input schema is valid")
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum WatchActionKind {
     /// Create an independent watch and return its complete initial match set.
-    Create {
-        #[schemars(length(min = 1, max = MAX_JQL_BYTES))]
-        jql: String,
-    },
+    Create { jql: String },
     /// Scan a new JQL before cancelling the selected watch.
-    Replace {
-        #[schemars(length(min = 36, max = 36))]
-        watch_id: String,
-        #[schemars(length(min = 1, max = MAX_JQL_BYTES))]
-        jql: String,
-    },
+    Replace { watch_id: String, jql: String },
     /// Inspect a process-owned watch without returning its private JQL.
-    Status {
-        #[schemars(length(min = 36, max = 36))]
-        watch_id: String,
-    },
+    Status { watch_id: String },
     /// Stop a watch and its poller.
-    Cancel {
-        #[schemars(length(min = 36, max = 36))]
-        watch_id: String,
-    },
+    Cancel { watch_id: String },
 }
 
 impl WatchAction {
