@@ -40,6 +40,7 @@ discovery; capability specs are the behavioral contracts.
 | `watch-support` | Shared GitHub and Jira Events library, not an MCP server | [GitHub watches](specs/github-mcp/spec.md#requirement-ghmcp-013-pr-merge-watches-and-mcp-events); [Jira watches](specs/jira/spec.md#requirement-jira-008-jql-watches-and-mcp-events) | [README](watch-support/README.md) |
 | `cargo-mcp` | Bounded Cargo build, check, and test commands | [cargo](specs/cargo/spec.md) | [README](cargo-mcp/README.md) |
 | `gradlew-mcp` | Project-local Gradle wrapper with default restrictions and a narrow task blocklist | [gradlew](specs/gradlew/spec.md) | [README](gradlew-mcp/README.md) |
+| `android-mcp` | Literal Android tooling and profiler entrypoint forwarding | [android-mcp](specs/android-mcp/spec.md) | This guide |
 | `rm-mcp` | Filesystem removal with two-phase approval | [rm-mcp](specs/rm-mcp/spec.md) | [README](rm-mcp/README.md) |
 | `ffmpeg-mcp` | FFmpeg conversion with startup-root path validation and fixed arguments | [ffmpeg](specs/ffmpeg/spec.md) | [README](ffmpeg-mcp/README.md) |
 | `spec-mcp` | Specification discovery, task selection, and validation | [spec-mcp](specs/spec-mcp/spec.md) | [README](spec-mcp/README.md) |
@@ -59,14 +60,15 @@ cargo build --release --workspace
 ```
 
 Build outputs go to `target/release/` (`.exe` on Windows). Release archives
-contain 22 workspace executables plus the root `README.md` and `LICENSE`, not
+contain 24 workspace executables plus the root `README.md` and `LICENSE`, not
 crate READMEs or specifications. Choose a matching OS/architecture archive;
 OpenCode itself is separate.
 
-Seven CLI-backed servers ship as matching pairs: `confluence-rest-mcp`/
+Eight CLI-backed servers ship as matching pairs: `confluence-rest-mcp`/
 `confluence-cli`, `jira-rest-mcp`/`jira-cli`, `gerrit-rest-mcp`/`gerrit-cli`,
 `zuul-rest-mcp`/`zuul-cli`, `sonarqube-rest-mcp`/`sonarqube-cli`,
-`learning-mcp`/`learning-cli`, and `spec-mcp`/`spec-cli`. Release archives
+`learning-mcp`/`learning-cli`, `spec-mcp`/`spec-cli`, and `android-mcp`/
+`android-cli`. Release archives
 include each pair. At startup, adapters select the
 first eligible matching CLI on the MCP process's `PATH`, falling back to the
 sibling beside the server binary only when none qualifies; trust the server's
@@ -85,6 +87,7 @@ available on the server process's inherited `PATH`:
 | `rm-mcp`, `spec-mcp` | `git` is needed only when `--allow-repo` requests repository-origin authorization. |
 | `ffmpeg-mcp` | `ffmpeg` on `PATH`; `ffprobe` is not required. |
 | `gradlew-mcp` | An executable project-local `gradlew` wrapper and that project's JVM/build requirements. No global Gradle install is needed. |
+| `android-mcp` | Installed `adb`, Python and Android profiler scripts and the skills `trace_processor` wrapper as needed; run `android-cli performance-setup` for checks and setup links. |
 | `herdr-mcp` | The native `herdr` CLI; for `pane opencode`, the target pane's shell must separately resolve `opencode`. |
 | `opencode-mcp` | The native `opencode` CLI for session reads. |
 
@@ -95,6 +98,29 @@ guides. Jira's `--openapi-url` is optional at startup and fetched only when
 supplied; catalog requires it, while GET/download, self-assignment and JQL-watch
 use do not. It is separate from optional `--jira-site`.
 
+### Android tooling
+
+`android-cli --help` lists the fixed entrypoints. For example,
+`android-cli adb devices` and `android-cli record_android_trace --help` pass
+the remaining arguments directly to the installed native entrypoint. The MCP
+tool `android_command` takes only `args`, such as `["adb", "devices"]`.
+Root help and `android-cli performance-setup` work offline; native command help
+requires its installed dependency. Setup checks do not install anything. Follow
+the [Android profiler skill](https://github.com/android/skills/blob/main/profilers/android-profiler/SKILL.md)
+and its recording, environment and Perfetto setup references to install the
+required tools. Set `SKILL_ROOT` to the absolute path of the installed skill
+directory containing `SKILL.md`; put its supplied
+`$SKILL_ROOT/references/perfetto/bin/trace_processor` wrapper on `PATH`.
+Upstream tools may themselves download prebuilts during ordinary invocation;
+the setup check does not download them.
+
+**Trust boundary:** adb is unrestricted, including device mutation and device
+shell commands; there is no write gate. Upstream tools run with the MCP server's
+host privileges. This wrapper is not a sandbox. Enable it only for trusted
+clients and environments. Native helpers run noninteractively with closed stdin.
+Timeout or cancellation terminates the direct helper, not necessarily device
+activity, descendants, or daemonized sessions; it does not guarantee rollback.
+
 ## Configure and start
 
 See OpenCode's [configuration](https://opencode.ai/docs/config/) and
@@ -102,7 +128,7 @@ See OpenCode's [configuration](https://opencode.ai/docs/config/) and
 configuration from `~/.config/opencode/opencode.json` or
 `~/.config/opencode/opencode.jsonc`, and project configuration from
 `opencode.json`/`opencode.jsonc` or `.opencode/opencode.json`/
-`.opencode/opencode.jsonc`. The example at the end configures all 15
+`.opencode/opencode.jsonc`. The example at the end configures all 16
 servers; remove entries you do not use. Bare command names resolve on the
 inherited `PATH`, and local MCP processes use stdio by default.
 
@@ -140,7 +166,7 @@ License; see [LICENSE](LICENSE).
 
 ## OpenCode V2 example
 
-This JSONC example configures all 15 executable servers as local stdio
+This JSONC example configures all 16 executable servers as local stdio
 processes. Every entry starts when loaded; remove servers you have not installed
 or do not intend to use. Optional flags are comments only; add flags and values
 as separate `command` array items. `cwd` sets the OpenCode child-process
@@ -256,6 +282,12 @@ unused optional credential mappings.
         // --daemon, --online, and --build-cache (all off by default).
         "command": ["gradlew-mcp"],
         "cwd": "{env:GRADLE_PROJECT}",
+        "codemode": false
+      },
+      "android-mcp": {
+        "type": "local",
+        // Optional: --timeout-seconds SECONDS, --bind HOST:PORT (loopback only).
+        "command": ["android-mcp"],
         "codemode": false
       },
       "rm-mcp": {
