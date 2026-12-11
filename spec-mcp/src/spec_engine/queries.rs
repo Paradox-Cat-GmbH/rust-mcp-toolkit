@@ -44,17 +44,58 @@ pub(crate) fn task_query(io: &RepositoryIo, query: TaskQuery<'_>) -> serde_json:
             json!({"path": super::ROADMAP_PATH, "milestone": milestone_summary(matches[0]), "tasks": matches[0].tasks})
         }
         TaskQuery::Next => {
+            let mut eligible_tasks = Vec::new();
             for milestone in milestones {
-                if let Some(task) = milestone.tasks.iter().find(|t| !t.completed) {
-                    return json!({"task": {
+                for task in milestone.tasks.iter().filter(|task| !task.completed) {
+                    let internally_blocked = task.blocked_by.iter().any(|blocker| {
+                        if blocker.starts_with("external: ") {
+                            return false;
+                        }
+                        let (milestone_id, task_id) = match blocker.split_once('/') {
+                            Some((m, t)) => (m, Some(t)),
+                            None => (blocker.as_str(), None),
+                        };
+                        let Some(dependency) = milestones.iter().find(|m| m.id == milestone_id)
+                        else {
+                            return true;
+                        };
+                        match task_id {
+                            Some(id) => !dependency.tasks.iter().any(|t| t.id == id && t.completed),
+                            None => dependency.tasks.iter().any(|t| !t.completed),
+                        }
+                    });
+                    if internally_blocked {
+                        continue;
+                    }
+                    let external_blockers: Vec<_> = task
+                        .blocked_by
+                        .iter()
+                        .filter_map(|blocker| blocker.strip_prefix("external: "))
+                        .collect();
+                    let mut entry = json!({
                         "milestone_id": milestone.id, "task_id": task.id,
                         "title": task.title, "completed": task.completed,
                         "path": format!("{}#{}", super::ROADMAP_PATH, task.anchor),
                         "description": task.description, "implements": task.implements,
-                    }, "instruction": "Explicit user requests take precedence. This is the first incomplete task in authored milestone/task order; selection does not reserve or complete it. Read its linked specification, implement/test/review, reconcile and validate before recording verified completion. Repository task state is distinct from your execution plan and DoD."});
+                        "blocked_by": task.blocked_by, "external_blockers": external_blockers,
+                    });
+                    if !external_blockers.is_empty() {
+                        entry["note"] = json!(
+                            "At last check this task was blocked by external blocker(s). Check if possible whether it is still blocked and update specs/roadmap.md accordingly."
+                        );
+                    }
+                    eligible_tasks.push(entry);
                 }
             }
-            json!({"task": null, "reason": if roadmap.is_none() { "no_roadmap" } else { "all_complete" }, "instruction": "No repository-defined next task is available. Explicit user requests still define work; no roadmap or persistent task state is required."})
+            if !eligible_tasks.is_empty() {
+                json!({"tasks": eligible_tasks, "instruction": "Explicit user requests take precedence. These are all unblocked (and external-only blocked) incomplete tasks in authored milestone/task order; selection does not reserve or complete them. For tasks with external blockers, check if possible whether they are still blocked and update specs/roadmap.md accordingly. Read the linked specification, implement/test/review, reconcile and validate before recording verified completion. Repository task state is distinct from your execution plan and DoD."})
+            } else {
+                let all_tasks_completed = milestones
+                    .iter()
+                    .flat_map(|m| &m.tasks)
+                    .all(|t| t.completed);
+                json!({"tasks": [], "reason": if roadmap.is_none() { "no_roadmap" } else if all_tasks_completed { "all_complete" } else { "all_blocked" }, "instruction": "No repository-defined next task is available. Explicit user requests still define work; no roadmap or persistent task state is required."})
+            }
         }
     }
 }

@@ -25,6 +25,7 @@ pub(crate) fn prepare_roadmap(
                 mark_rule_if_ok(tracker, issues, RuleId::RoadmapMilestoneHeading);
                 mark_rule_if_ok(tracker, issues, RuleId::RoadmapTaskItem);
                 mark_rule_if_ok(tracker, issues, RuleId::RoadmapTaskBullets);
+                mark_rule_if_ok(tracker, issues, RuleId::RoadmapTaskBlockedBy);
             }
             Err(error) => issues.push(error_issue_with_snapshot(
                 RuleId::RoadmapTitleAndBlock,
@@ -52,13 +53,14 @@ fn render_roadmap_block(roadmap: &RoadmapView) -> String {
         for task in &milestone.tasks {
             let task_state = if task.completed { "x" } else { " " };
             output.push_str(&format!(
-                "<a id=\"{task_anchor}\"></a>\n- [{task_state}] **{task_id} — {task_title}**\n  - {description}\n  - Implements: {implements}\n\n",
+                "<a id=\"{task_anchor}\"></a>\n- [{task_state}] **{task_id} — {task_title}**\n  - {description}\n  - Implements: {implements}\n  - Blocked-by: {blocked_by}\n\n",
                 task_anchor = task.anchor,
                 task_state = task_state,
                 task_id = task.id,
                 task_title = task.title,
                 description = task.description,
                 implements = task.implements,
+                blocked_by = if task.blocked_by.is_empty() { "None".to_string() } else { task.blocked_by.join(", ") },
             ));
         }
     }

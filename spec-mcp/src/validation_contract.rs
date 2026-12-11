@@ -59,6 +59,7 @@ pub(crate) enum RuleId {
     RoadmapMilestoneHeading,
     RoadmapTaskItem,
     RoadmapTaskBullets,
+    RoadmapTaskBlockedBy,
     RoadmapAnchorStability,
     ImplementationRoadmapReference,
     RepositoryReadError,
@@ -70,7 +71,7 @@ pub(crate) enum RuleId {
 type RuleDefinition = (&'static str, &'static str, &'static str, &'static str);
 
 // Keep this array in the same order as RuleId; its index is the repr(usize) discriminant.
-const RULE_DEFINITIONS: [RuleDefinition; 28] = [
+const RULE_DEFINITIONS: [RuleDefinition; 29] = [
     (
         "agents.activation-marker",
         "AGENTS.md",
@@ -201,7 +202,13 @@ const RULE_DEFINITIONS: [RuleDefinition; 28] = [
         "roadmap.task-bullets",
         "specs/roadmap.md",
         "task",
-        "Each task needs a nonblank indented description bullet and `  - Implements: [label](spec-relative-path#anchor)`; see help --section task-auth.",
+        "Each task needs a nonblank indented description bullet, an `  - Implements: [label](spec-relative-path#anchor)` bullet, and a `  - Blocked-by: ...` bullet; see help --section task-auth.",
+    ),
+    (
+        "roadmap.task-blocked-by",
+        "specs/roadmap.md",
+        "task",
+        "Each task must include a `  - Blocked-by: ...` bullet. Evaluate which earlier tasks (`MILESTONE-ID/TASK-ID`), full milestones (`MILESTONE-ID`), or `external: <ref>` blockers must precede it and list them comma-separated, or use `  - Blocked-by: None` when unblocked.",
     ),
     (
         "roadmap.anchor-stability",
@@ -274,6 +281,7 @@ impl RuleId {
             Self::RoadmapMilestoneHeading,
             Self::RoadmapTaskItem,
             Self::RoadmapTaskBullets,
+            Self::RoadmapTaskBlockedBy,
             Self::RoadmapAnchorStability,
             Self::ImplementationRoadmapReference,
             Self::RepositoryReadError,

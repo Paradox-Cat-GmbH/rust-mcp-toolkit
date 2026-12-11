@@ -52,7 +52,7 @@ enum Action {
         #[arg(long)]
         milestone_id: Option<String>,
     },
-    /// First unfinished repository-defined task; no reservation or mutation.
+    /// All unblocked (and external-only blocked) unfinished tasks in authored order; no reservation or mutation.
     NextTask,
     /// Validate sources/evidence; repair generated surfaces. Returns totals with coverage, not the detailed hierarchy.
     Validate,
