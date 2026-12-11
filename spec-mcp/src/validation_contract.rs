@@ -82,7 +82,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "repository.specs-directory",
         "specs",
         "directory",
-        "Create a readable specs/ directory and author specs/<capability>/spec.md using help --section spec-auth. validate creates specs/README.md; no roadmap is required.",
+        "Create a readable specs/ directory and author specs/<capability>/spec.md using spec-auth. validate creates specs/README.md; no roadmap is required.",
     ),
     (
         "capability.spec.heading",
@@ -100,7 +100,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "capability.spec.requirements-section",
         "specs/<capability>/spec.md",
         "## Requirements",
-        "Add ## Requirements followed by at least one requirement and scenario; see help --section spec-auth.",
+        "Add ## Requirements followed by at least one requirement and scenario; see spec-auth.",
     ),
     (
         "requirement.identifier-title",
@@ -136,7 +136,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "evidence.pair-adjacency",
         "production-boundary tests",
         "evidence",
-        "Use consecutive Requirement 2-line and Scenario 2-line records followed by one Proves/Flow set immediately above the test; see help --section spec-auth for evidence_example.",
+        "Use consecutive Requirement 2-line and Scenario 2-line records followed by one Proves/Flow set immediately above the test; see spec-auth for evidence_example.",
     ),
     (
         "evidence.requirement-id-and-target",
@@ -160,7 +160,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "evidence.legacy-markers-rejected",
         "production-boundary tests",
         "evidence",
-        "Replace old // Spec: and labeled 3-line markers with the canonical Requirement/Scenario 2-line records and one Proves/Flow set from help --section spec-auth.",
+        "Replace old // Spec: and labeled 3-line markers with the canonical Requirement/Scenario 2-line records and one Proves/Flow set from spec-auth.",
     ),
     (
         "evidence.canonical-docs",
@@ -184,7 +184,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "roadmap.title-and-block",
         "specs/roadmap.md",
         "# Roadmap",
-        "When the optional roadmap exists, use # Roadmap and exactly one SPEC-MCP:ROADMAP-TABLE:START/END HTML comment pair; see help --section task-auth.",
+        "When the optional roadmap exists, use # Roadmap and exactly one SPEC-MCP:ROADMAP-TABLE:START/END HTML comment pair; see task-auth.",
     ),
     (
         "roadmap.milestone-heading",
@@ -202,7 +202,7 @@ const RULE_DEFINITIONS: [RuleDefinition; 29] = [
         "roadmap.task-bullets",
         "specs/roadmap.md",
         "task",
-        "Each task needs a nonblank indented description bullet, an `  - Implements: [label](spec-relative-path#anchor)` bullet, and a `  - Blocked-by: ...` bullet; see help --section task-auth.",
+        "Each task needs a nonblank indented description bullet, an `  - Implements: [label](spec-relative-path#anchor)` bullet, and a `  - Blocked-by: ...` bullet; see task-auth.",
     ),
     (
         "roadmap.task-blocked-by",

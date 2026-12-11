@@ -29,7 +29,7 @@ const SECTIONS: [(&str, &str, &str); 5] = [
 ];
 
 pub(super) fn guide(section: Option<&str>, offset: Option<usize>, limit: Option<usize>) -> Value {
-    let invalid = |message: &str| json!({"issues":[{"path":"request","line":null,"rule":"help.query","message":message,"fix":"Run help for sections; select an exact --section, use --offset within its character count and --limit from 1 to 2000."}]});
+    let invalid = |message: &str| json!({"issues":[{"path":"request","line":null,"rule":"help.query","message":message,"fix":"Run guide for sections; select an exact --section, use --offset within its character count and --limit from 1 to 2000."}]});
     let Some(section) = section else {
         if offset.is_some() || limit.is_some() {
             return invalid("Paging requires a section.");

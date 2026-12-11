@@ -2,7 +2,7 @@
 
 Discover subjects, topics and due review candidates; read the accepted plan and relevant evidence/checkpoints. Due dates are proposals, not session approval. Distinguish a progress discussion from a new assessment. Obtain approval for the review and save scope.
 
-Progress review records use `kind: session`, `process: review`, `attempts: []`. For new independent, retention or transfer measurements use assessment records and read `help --section assess`. Read `help --section record_format` for shared schemas, navigation and ability_reviews.
+Progress review records use `kind: session`, `process: review`, `attempts: []`. For new independent, retention or transfer measurements use assessment records and read `guide --section assess`. Read `guide --section record_format` for shared schemas, navigation and ability_reviews.
 
 Keep completion, topic judgments, confidence, retention and transfer distinct. No ability review means unassessed, not zero. A new accepted plan does not inherit an old plan's ability rating. Due dates require an agreed review_policy; no universal interval is prescribed.
 

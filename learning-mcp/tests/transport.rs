@@ -181,7 +181,7 @@ async fn reject_non_utf8_repository_path() {
 // Scenario: (LEARN-009-b) | specs/learning/spec.md#scenario-http-learning-tools-and-private-sessions
 // Independently initialized clients observe the bound repository through YAML responses.
 // Requirement: (LEARN-001) | specs/learning/spec.md#requirement-learn-001-authoring-and-discovery
-// The same help tool exposes focused deployed guidance through HTTP.
+// The same guide command exposes focused deployed guidance through HTTP.
 // Scenario: (LEARN-001-c) | specs/learning/spec.md#scenario-retrieve-focused-help
 // Bounded reference pages reconstruct exactly and training excludes other guides.
 // Scenario: (LEARN-001-d) | specs/learning/spec.md#scenario-reject-invalid-help-selectors
@@ -259,19 +259,19 @@ async fn http_learning_tools_and_private_sessions() {
         names.sort();
         assert_eq!(names, ["learning_command"]);
     }
-    let guide = call(&a, "help", json!({})).await;
+    let guide = call(&a, "guide", json!({})).await;
     assert_eq!(guide["instructions"], include_str!("../docs/help.md"));
     assert_eq!(
         guide["repository"],
         json!(root.path().canonicalize().unwrap())
     );
-    assert_eq!(call(&b, "help", json!({})).await, guide);
+    assert_eq!(call(&b, "guide", json!({})).await, guide);
     let mut reference = String::new();
     let mut offset = 0;
     loop {
         let page = call(
             &b,
-            "help",
+            "guide",
             json!({"section":"record_format","offset":offset,"limit":1000}),
         )
         .await;
@@ -290,10 +290,10 @@ async fn http_learning_tools_and_private_sessions() {
     }
     assert_eq!(reference, include_str!("../docs/learning-format.md"));
     assert_eq!(
-        call(&a, "help", json!({"section":"train"})).await["instructions"],
+        call(&a, "guide", json!({"section":"train"})).await["instructions"],
         include_str!("../docs/train.md")
     );
-    let invalid_help = call(&b, "help", json!({"section":"unknown"})).await;
+    let invalid_help = call(&b, "guide", json!({"section":"unknown"})).await;
     assert_eq!(invalid_help["issues"][0]["rule"], "help.query");
     assert!(
         !invalid_help["issues"][0]["message"]
@@ -305,7 +305,7 @@ async fn http_learning_tools_and_private_sessions() {
         invalid_help["issues"][0]["fix"]
             .as_str()
             .unwrap()
-            .contains("Run help for sections")
+            .contains("Run guide for sections")
     );
     assert!(invalid_help["instructions"].is_null());
     assert_eq!(

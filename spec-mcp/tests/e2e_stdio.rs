@@ -17,7 +17,7 @@ use tempfile::TempDir;
 mod stdio;
 use stdio::{Client, TestResult, call, spawn};
 const MARKER: &str = "This repository uses the `spec-mcp` specification workflow. For repository-changing work, use `spec-mcp` to discover and follow the applicable specification workflow.";
-const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use help --section spec-auth for authority and authoring, list commands for inventory, help --section task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, help --section reconcile for the audit procedure and validate as the structural gate. Each selected help section returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
+const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile for the audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
 const CAPABILITY_SUMMARY_KEYS: &[&str] = &[
     "code",
     "path",
@@ -73,7 +73,7 @@ async fn readable_authority_text() -> TestResult {
         .peer()
         .call_tool(
             CallToolRequestParams::new("spec_command").with_arguments(
-                structured_response::arguments("help", json!({"section":"spec-auth"}))
+                structured_response::arguments("spec-auth", json!({}))
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -174,10 +174,9 @@ fn fixture(root: &Path) -> std::io::Result<()> {
         "# stale overview\n\n## Custom notes\n\nPreserve this.\n",
     )
 }
-async fn authority(client: &Client, section: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let guide = call(client, "help", json!({"section":section})).await?;
+async fn authority(client: &Client, command: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let guide = call(client, command, json!({})).await?;
     assert_eq!(guide["version"], "1");
-    assert_eq!(guide["section"], section);
     for key in ["offset", "next_offset", "total_chars", "instructions"] {
         assert!(guide.get(key).is_none());
     }
@@ -252,9 +251,9 @@ fn assert_keys(value: &Value, expected: &[&str]) {
 // Requirement: (SPEC-010) | specs/spec-mcp/spec.md#requirement-spec-010-cli-frontends
 // Focused authority is complete without local mirrors or giant tool descriptions.
 // Scenario: (SPEC-010-b) | specs/spec-mcp/spec.md#scenario-focused-authority-retrieval
-// Single requests return complete deployed authority values and invalid selectors fail explicitly.
+// Single requests return complete deployed authority values and invalid options fail explicitly.
 // Proves: the lean command inventory routes agents to complete canonical authorities and exact selectors without mutation.
-// Flow: start an empty repository server, inspect its tool/schema and native help, reject standalone authority commands, compare CLI and MCP guides and reject invalid selectors, assert semantic contracts and read-only stability, close server.
+// Flow: start an empty repository server, inspect its tool/schema and native help, compare direct CLI and MCP guides and reject invalid arguments, assert semantic contracts and read-only stability, close server.
 #[tokio::test]
 async fn workflow_authorities_and_inventory() -> TestResult {
     let temp = TempDir::new()?;
@@ -265,6 +264,10 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     assert_eq!(tool.name, "spec_command");
     let description = tool.description.as_deref().unwrap();
     assert!(description.contains("--help") && description.len() < 300);
+    for command in ["spec-auth", "task-auth", "reconcile"] {
+        assert!(description.contains(command), "{description}");
+    }
+    assert!(!description.contains("help --section"));
     assert_eq!(tool.input_schema["required"], json!(["args"]));
     assert_eq!(tool.input_schema["additionalProperties"], false);
     let usage = client
@@ -289,55 +292,45 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     ] {
         assert!(text.contains(command), "{command}");
     }
-    let index = call(&client, "help", json!({})).await?;
-    assert_eq!(
-        index["sections"],
-        json!(["spec-auth", "task-auth", "reconcile"])
-    );
-    assert!(
-        index["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("help --section SECTION")
-    );
-    for section in ["spec-auth", "task-auth", "reconcile"] {
+    for (command, explanation) in [
+        (
+            "spec-auth",
+            "Complete specification authoring, evidence, and validation guide",
+        ),
+        (
+            "task-auth",
+            "Complete optional roadmap authoring and task-blocker guide",
+        ),
+        (
+            "reconcile",
+            "Ordered marker-aware audit procedure (does not inspect Git or mutate files)",
+        ),
+    ] {
         assert!(
-            !text.contains(section),
-            "standalone command listed: {section}"
+            text.contains(command) && text.contains(explanation),
+            "{text}"
         );
-        let rejected = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("spec_command")
-                    .with_arguments(json!({"args":[section]}).as_object().unwrap().clone()),
-            )
-            .await?;
-        let failure = &rejected.content[0].as_text().unwrap().text;
-        assert!(failure.starts_with("exit_code: 2"), "{failure}");
-        assert!(failure.contains("unrecognized subcommand"), "{failure}");
-        let full = authority(&client, section).await?;
+        let full = authority(&client, command).await?;
         assert_eq!(full["version"], "1");
         assert!(full["instruction"].as_str().unwrap().len() > 2000);
         let native = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
-            .args(["help", "--section", section])
+            .arg(command)
             .output()?;
         assert!(native.status.success());
         let native: Value = serde_yaml_ng::from_slice(&native.stdout)?;
         assert_eq!(full, native);
     }
-    let invalid = call(&client, "help", json!({"section":"missing"})).await?;
-    assert_eq!(invalid["issues"][0]["rule"], "help.query");
-    assert!(!invalid["issues"][0]["fix"].as_str().unwrap().is_empty());
-    for option in ["--limit", "--offset"] {
+    for args in [
+        vec!["unknown-command"],
+        vec!["spec-auth", "--unknown"],
+        vec!["spec-auth", "--limit", "1"],
+        vec!["spec-auth", "--offset", "1"],
+    ] {
         let result = client
             .peer()
             .call_tool(
-                CallToolRequestParams::new("spec_command").with_arguments(
-                    json!({"args":["help","--section","spec-auth",option,"1"]})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
+                CallToolRequestParams::new("spec_command")
+                    .with_arguments(json!({"args":args}).as_object().unwrap().clone()),
             )
             .await?;
         assert!(

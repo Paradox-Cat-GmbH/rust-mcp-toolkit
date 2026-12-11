@@ -51,7 +51,24 @@ fn discover_empty_repository() {
         .collect();
     names.sort();
     assert_eq!(names, ["learning_command"]);
-    let guidance = client.call("help", json!({}));
+    let description = tools["result"]["tools"][0]["description"].as_str().unwrap();
+    assert!(description.contains("--help") && description.contains("guide for focused guides"));
+    for (args, expected) in [
+        (json!(["--help"]), "Usage: learning-cli"),
+        (json!(["help", "guide"]), "Usage: learning-cli guide"),
+    ] {
+        let response = client.request(
+            "tools/call",
+            json!({"name":"learning_command","arguments":{"args":args}}),
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("exit_code: 0") && text.contains(expected),
+            "{text}"
+        );
+        assert!(text.contains("guide"), "{text}");
+    }
+    let guidance = client.call("guide", json!({}));
     assert_eq!(guidance["schema_version"], 1);
     assert_eq!(
         guidance["instructions"].as_str().unwrap(),
@@ -89,15 +106,15 @@ fn discover_empty_repository() {
 // Indexed sections reconstruct exactly through bounded Unicode-safe pages.
 // Scenario: (LEARN-001-d) | specs/learning/spec.md#scenario-reject-invalid-help-selectors
 // Invalid selectors, ranges and wire inputs fail without writes.
-// Proves: the sole help tool returns a succinct index and exact focused guides, supports small-page recovery even with malformed learning records, and rejects invalid requests without repository writes.
-// Flow: start a production stdio server in a disposable checkout with malformed records, enumerate help, reconstruct all deployed sections at two page sizes, reject invalid inputs, compare protected/record bytes and absent generated files, stop and clean.
+// Proves: the guide command returns a succinct index and exact focused guides, supports small-page recovery even with malformed learning records, and rejects invalid requests without repository writes.
+// Flow: start a production stdio server in a disposable checkout with malformed records, enumerate guides, reconstruct all deployed sections at two page sizes, reject invalid inputs, compare protected/record bytes and absent generated files, stop and clean.
 #[test]
 fn focused_help_without_local_mirror() {
     let root = checkout();
     fs::create_dir(root.path().join("subjects")).unwrap();
     fs::write(root.path().join("subjects/broken.md"), "not frontmatter").unwrap();
     let mut client = Client::new(root.path());
-    let index = client.call("help", json!({}));
+    let index = client.call("guide", json!({}));
     assert_eq!(index["instructions"], include_str!("../docs/help.md"));
     assert!(index["instructions"].as_str().unwrap().chars().count() < 1500);
     let expected = [
@@ -125,7 +142,7 @@ fn focused_help_without_local_mirror() {
                 if let Some(limit) = limit {
                     args["limit"] = json!(limit);
                 }
-                let page = client.call("help", args);
+                let page = client.call("guide", args);
                 assert_eq!(page["issues"], json!([]));
                 assert_eq!(page["repository"], index["repository"]);
                 assert_eq!(page["section"], section);
@@ -156,14 +173,14 @@ fn focused_help_without_local_mirror() {
         json!({"section":"train","offset":include_str!("../docs/train.md").chars().count()}),
         json!({"section":"train","offset":u64::MAX}),
     ] {
-        let error = client.call("help", args);
+        let error = client.call("guide", args);
         assert_eq!(error["issues"][0]["rule"], "help.query");
         assert!(!error["issues"][0]["message"].as_str().unwrap().is_empty());
         assert!(
             error["issues"][0]["fix"]
                 .as_str()
                 .unwrap()
-                .contains("Run help for sections")
+                .contains("Run guide for sections")
         );
         assert!(error["instructions"].is_null());
         assert_eq!(error["repository"], index["repository"]);
@@ -1035,7 +1052,7 @@ fn startup_directory_is_only_learning_repository() {
         (&mut c, sibling_root.as_path()),
     ] {
         let expected = json!(root.canonicalize().unwrap());
-        assert_eq!(client.call("help", json!({}))["repository"], expected);
+        assert_eq!(client.call("guide", json!({}))["repository"], expected);
         assert_eq!(
             client.call("list_subjects", json!({"as_of":"2026-01-10"}))["repository"],
             expected
@@ -1052,7 +1069,7 @@ fn startup_directory_is_only_learning_repository() {
                     schema["properties"].get(field).is_none(),
                     "{name}: {schema}"
                 );
-                let mut args = json!({"args":["help"]});
+                let mut args = json!({"args":["guide"]});
                 args[field] = json!(linked_root.to_str().unwrap());
                 let result = client.request("tools/call", json!({"name":name,"arguments":args}));
                 assert!(

@@ -28,8 +28,10 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
 | MCP | `spec_command` (`args: string[]`) | The only tool; runs literal companion-CLI arguments, beginning with `args=["--help"]`. Replaces removed operation-specific tools; server bind, allowlist, and timeout settings are startup-only and cannot be changed in a request. |
-| Native CLI | `--help` | Print `spec-cli` usage. |
-| Native CLI | `help [--section SECTION]` | Repository-independent index or complete versioned authority guide; sections are `spec-auth`, `task-auth`, and `reconcile`, not standalone commands. No local mirror is required. If the client clips its display, read its saved tool output. |
+| Native CLI | `--help` / `-h` / `help` | Print standard CLI usage and discover commands; use `<command> --help` for command usage. |
+| Native CLI | `spec-auth` | Complete versioned specification authoring, evidence, and validation guide. |
+| Native CLI | `task-auth` | Complete versioned optional roadmap authoring and task-blocker guide. |
+| Native CLI | `reconcile` | Complete versioned marker-aware audit procedure; does not inspect Git or mutate files. |
 | Native CLI | `list-capabilities` / `list` | Read-only compact capability inventory with coverage; `list` is an alias, not another MCP tool. |
 | Native CLI | `list-requirements --capability-code CODE` | Read-only requirements and coverage for one exact capability code. |
 | Native CLI | `list-scenarios --requirement-code CODE` | Read-only direct scenario evidence for one exact, unambiguous requirement code. |
@@ -42,7 +44,10 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | Native CLI option | `--cwd DIR` | Select a request repository; omitted means the process working directory, and invalid paths never fall back. It is not a daemon flag; a configured server allowlist still checks each selected repository's `origin`. |
 
 ```sh
-spec-cli help --section spec-auth
+spec-cli --help
+spec-cli spec-auth
+spec-cli task-auth
+spec-cli reconcile
 spec-cli list-capabilities --cwd /path/to/checkout
 spec-cli list-requirements --capability-code learning --cwd /path/to/checkout
 spec-cli list-scenarios --requirement-code LEARN-001 --cwd /path/to/checkout
@@ -72,10 +77,13 @@ The writer does not sync the containing directory after rename, so atomic
 per-file publication is not a complete power-loss durability guarantee. A later
 write or cancellation does not roll back already-published files.
 
+Guide commands are repository-independent and need no local mirror. If a client
+clips its display, read its saved tool output.
+
 Agents author semantic specs/evidence/optional roadmap sources with normal editing
 tools. `setup` writes only the exact root activation marker, preserving unrelated
 bytes. `validate` checks sources/evidence before repairing only generated tables,
-backlinks/dashboard and optional roadmap layout. `help --section reconcile`
+backlinks/dashboard and optional roadmap layout. `reconcile`
 returns an ordered audit procedure, not an audit result. Repository task state,
 execution plans and task DoD remain distinct.
 

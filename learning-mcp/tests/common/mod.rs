@@ -56,6 +56,7 @@ impl Client {
         let info = service.peer_info().unwrap();
         let instructions = info.instructions.as_ref().unwrap();
         assert!(instructions.contains("learning_command"));
+        assert!(instructions.contains("['--help']") && instructions.contains("['guide']"));
         Self { service, runtime }
     }
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {

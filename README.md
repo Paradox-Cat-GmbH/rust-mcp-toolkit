@@ -40,7 +40,7 @@ discovery; capability specs are the behavioral contracts.
 | `watch-support` | Shared GitHub and Jira Events library, not an MCP server | [GitHub watches](specs/github-mcp/spec.md#requirement-ghmcp-013-pr-merge-watches-and-mcp-events); [Jira watches](specs/jira/spec.md#requirement-jira-008-jql-watches-and-mcp-events) | [README](watch-support/README.md) |
 | `cargo-mcp` | Bounded Cargo build, check, and test commands | [cargo](specs/cargo/spec.md) | [README](cargo-mcp/README.md) |
 | `gradlew-mcp` | Project-local Gradle wrapper with default restrictions and a narrow task blocklist | [gradlew](specs/gradlew/spec.md) | [README](gradlew-mcp/README.md) |
-| `android-mcp` | Literal Android tooling and profiler entrypoint forwarding | [android-mcp](specs/android-mcp/spec.md) | This guide |
+| `android-mcp` | Literal Android tooling and profiler entrypoint forwarding | [android-mcp](specs/android-mcp/spec.md) | [README](android-mcp/README.md) |
 | `rm-mcp` | Filesystem removal with two-phase approval | [rm-mcp](specs/rm-mcp/spec.md) | [README](rm-mcp/README.md) |
 | `ffmpeg-mcp` | FFmpeg conversion with startup-root path validation and fixed arguments | [ffmpeg](specs/ffmpeg/spec.md) | [README](ffmpeg-mcp/README.md) |
 | `spec-mcp` | Specification discovery, task selection, and validation | [spec-mcp](specs/spec-mcp/spec.md) | [README](spec-mcp/README.md) |
@@ -97,32 +97,6 @@ services have server-specific site, credential, and TLS options; see their crate
 guides. Jira's `--openapi-url` is optional at startup and fetched only when
 supplied; catalog requires it, while GET/download, self-assignment and JQL-watch
 use do not. It is separate from optional `--jira-site`.
-
-### Android tooling
-
-`android-cli --help` lists the fixed entrypoints. For example,
-`android-cli adb devices` and `android-cli record_android_trace --help` pass
-the remaining arguments directly to the installed native entrypoint. The MCP
-tool `android_command` takes only `args`, such as `["adb", "devices"]`.
-Root help and `android-cli performance-setup` work offline; native command help
-requires its installed dependency. Setup checks do not install anything. Follow
-the [Android profiler skill](https://github.com/android/skills/blob/main/profilers/android-profiler/SKILL.md)
-and its recording, environment and Perfetto setup references to install the
-required tools. Set `SKILL_ROOT` to the absolute path of the installed skill
-directory containing `SKILL.md`; put its supplied
-`$SKILL_ROOT/references/perfetto/bin/trace_processor` wrapper on `PATH`.
-Upstream tools may themselves download prebuilts during ordinary invocation;
-the setup check does not download them.
-On Windows, `adb.exe` runs directly; the profiler and trace processor helpers
-are Python scripts found by their extensionless or `.py` names on `PATH` and
-run with `python3.exe` or `python.exe` from `PATH`.
-
-**Trust boundary:** adb is unrestricted, including device mutation and device
-shell commands; there is no write gate. Upstream tools run with the MCP server's
-host privileges. This wrapper is not a sandbox. Enable it only for trusted
-clients and environments. Native helpers run noninteractively with closed stdin.
-Timeout or cancellation terminates the direct helper, not necessarily device
-activity, descendants, or daemonized sessions; it does not guarantee rollback.
 
 ## Configure and start
 

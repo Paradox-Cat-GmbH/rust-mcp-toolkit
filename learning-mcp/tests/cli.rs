@@ -35,11 +35,53 @@ mod contract;
 // Flow: probe ordered/missing/non-directory/directory/non-executable/looping PATH entries, empty/relative/unset PATH, canonical-path pinning after symlink retargeting, sibling fallback and selected-configuration failure; then run native/MCP discovery, override, linked-root and missing-both checks.
 #[tokio::test]
 async fn cli_first_contract() {
+    let outside = tempfile::tempdir().unwrap();
+    let mut top_help = None;
+    for args in [&["--help"][..], &["-h"], &["help"]] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_learning-cli"))
+            .current_dir(outside.path())
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("Usage: learning-cli"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with("guide ")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with("help ")),
+            "{text}"
+        );
+        if args == ["--help"] {
+            top_help = Some(text);
+        }
+    }
+    assert!(top_help.unwrap().contains("then guide for focused guides"));
+    for args in [&["help", "guide"][..], &["guide", "--help"]] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_learning-cli"))
+            .current_dir(outside.path())
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("Usage: learning-cli guide"), "{text}");
+        for flag in ["--section", "--offset", "--limit"] {
+            assert!(text.contains(flag), "{text}");
+        }
+    }
     contract::verify(
         env!("CARGO_BIN_EXE_learning-cli"),
         env!("CARGO_BIN_EXE_learning-mcp"),
         "learning_command",
-        "help",
+        "guide",
         "list-topics",
         &["--bind", "--timeout-seconds", "--root", "--cwd"],
     )

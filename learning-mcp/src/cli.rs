@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(
     name = "learning-cli",
-    about = "Confined learning records. Begin with --help, then help for focused guides. Output is YAML; structural validity is not mastery.",
-    disable_help_subcommand = true
+    about = "Confined learning records. Begin with --help, then guide for focused guides. Output is YAML; structural validity is not mastery."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -14,7 +13,7 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum Action {
     /// Concise guidance index or a focused guide. Follow next_offset until null; no local mirror required.
-    Help {
+    Guide {
         #[arg(long)]
         section: Option<String>,
         /// Zero-based Unicode character offset within a selected guide.
@@ -72,7 +71,7 @@ pub fn run_cli() -> anyhow::Result<()> {
             json!({"issues":[{"path":"request","line":null,"rule":"query.date","message":error,"fix":"Use ISO YYYY-MM-DD or omit as-of."}]})
         }
         Ok(date) => match cli.command {
-            Action::Help {
+            Action::Guide {
                 section,
                 offset,
                 limit,
