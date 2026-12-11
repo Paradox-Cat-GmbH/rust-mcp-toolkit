@@ -1,3 +1,7 @@
+use std::collections::HashSet;
+
+use crate::validation_contract::RuleId;
+
 pub(super) fn is_milestone_section_start(lines: &[&str], position: usize, end: usize) -> bool {
     let mut cursor = position + 1;
     while cursor < end && lines[cursor].trim().is_empty() {
@@ -109,28 +113,67 @@ pub(super) fn parse_roadmap_task_item(line: &str) -> Result<(String, String, boo
 
 pub(super) fn parse_roadmap_task_bullets<'a>(
     bullets: &[&'a str],
-) -> Result<(&'a str, &'a str), String> {
-    if let Some(description) = bullets.first()
-        && (description.is_empty() || description.starts_with("Implements:"))
-    {
-        return Err("roadmap task description must be nonblank".to_string());
-    }
-    if bullets.len() != 2 {
-        return Err(
-            "roadmap task item must be followed by exactly one description bullet and one `Implements:` bullet"
-                .to_string(),
-        );
-    }
-    let description = bullets[0];
-    let implements = bullets[1]
+) -> Result<(&'a str, &'a str, Vec<String>), (RuleId, String)> {
+    let bullet_error = |message: &str| (RuleId::RoadmapTaskBullets, message.to_string());
+    let description = bullets.first().copied().filter(|description| {
+        !description.is_empty()
+            && !description.starts_with("Implements:")
+            && !description.starts_with("Blocked-by:")
+    }).ok_or_else(|| bullet_error("roadmap task description must be nonblank and precede the Implements and Blocked-by bullets"))?;
+    let implements = bullets
+        .get(1)
+        .copied()
+        .unwrap_or_default()
         .strip_prefix("Implements:")
         .ok_or_else(|| {
-            "roadmap task item must be followed by exactly one description bullet and one `Implements:` bullet"
-                .to_string()
+            bullet_error("roadmap task description must be followed by an `Implements:` bullet")
         })?
         .trim();
-    parse_roadmap_implements_link(implements)?;
-    Ok((description, implements))
+    parse_roadmap_implements_link(implements)
+        .map_err(|message| (RuleId::RoadmapTaskBullets, message))?;
+    let value = bullets.get(2).and_then(|bullet| bullet.strip_prefix("Blocked-by:"))
+        .ok_or_else(|| (RuleId::RoadmapTaskBlockedBy, "Evaluate which earlier tasks or milestones and external blockers must be completed before this task; add `- Blocked-by: ...` or `- Blocked-by: None`.".to_string()))?
+        .trim();
+    if bullets.len() > 3 {
+        return Err(bullet_error(
+            "roadmap task must have exactly a description, Implements, and Blocked-by bullet",
+        ));
+    }
+    let blocked_by =
+        parse_blockers(value).map_err(|message| (RuleId::RoadmapTaskBlockedBy, message))?;
+    Ok((description, implements, blocked_by))
+}
+
+fn parse_blockers(value: &str) -> Result<Vec<String>, String> {
+    if value == "None" {
+        return Ok(Vec::new());
+    }
+    let mut blockers = Vec::new();
+    let mut seen = HashSet::new();
+    for token in value.split(',').map(str::trim) {
+        let blocker = if let Some(detail) = token.strip_prefix("external:") {
+            let detail = detail.trim();
+            if detail.is_empty() {
+                return Err("external blocker must include a reference".into());
+            }
+            format!("external: {detail}")
+        } else {
+            if token.is_empty()
+                || token == "None"
+                || token.chars().any(char::is_whitespace)
+                || token.split('/').count() > 2
+                || token.split('/').any(str::is_empty)
+            {
+                return Err(format!("invalid Blocked-by entry `{token}`"));
+            }
+            token.to_string()
+        };
+        if !seen.insert(blocker.clone()) {
+            return Err(format!("duplicate Blocked-by entry `{blocker}`"));
+        }
+        blockers.push(blocker);
+    }
+    Ok(blockers)
 }
 
 fn parse_roadmap_implements_link(link: &str) -> Result<(), String> {

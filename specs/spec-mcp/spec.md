@@ -22,7 +22,7 @@ test evidence comments without requiring OpenSpec.
 | [SPEC-004 Overview consistency validation](#requirement-spec-004-overview-consistency-validation) | 6 |
 | [SPEC-005 MCP listing and validation tools](#requirement-spec-005-mcp-listing-and-validation-tools) | 12 |
 | [SPEC-006 Marker-aware reconciliation instruction](#requirement-spec-006-marker-aware-reconciliation-instruction) | 3 |
-| [SPEC-007 Roadmap-backed implementation references](#requirement-spec-007-roadmap-backed-implementation-references) | 9 |
+| [SPEC-007 Roadmap-backed implementation references](#requirement-spec-007-roadmap-backed-implementation-references) | 10 |
 | [SPEC-008 Activation marker setup](#requirement-spec-008-activation-marker-setup) | 3 |
 | [SPEC-009 Server-owned workflow authority](#requirement-spec-009-server-owned-workflow-authority) | 4 |
 | [SPEC-010 CLI frontends](#requirement-spec-010-cli-frontends) | 3 |
@@ -312,9 +312,16 @@ names, types, scoped data, authorization and filesystem effects remain unchanged
 The `reconcile` help section SHALL return the versioned canonical procedure for the agent
 to execute with normal repository/Git/discovery/editing/validation tools; it
 SHALL NOT claim to have executed an audit or mutate sources/markers. The procedure
-SHALL read `specs/.reconcile-marker` as a full existing commit SHA, explicitly
-report a deterministic merge-base initialization if missing/malformed, and audit
-that range through HEAD plus staged, unstaged and untracked changes. It SHALL
+SHALL read `specs/.reconcile-marker`, expecting that marker commits may be
+squash-merged so the recorded full SHA may no longer exist in Git history: when
+the recorded SHA exists in current Git history it SHALL use that commit, otherwise
+it SHALL resolve the effective base from the commit that last added or updated
+`specs/.reconcile-marker` in history and report that squash-resolved base. If the
+marker is missing, malformed, or has no commit history yet, it SHALL resolve a
+deterministic base from the default branch (`main` or `master`, whichever exists)
+and report that initialization choice or report a blocker without silently
+substituting an unrelated base. It SHALL audit that range through HEAD plus
+staged, unstaged and untracked changes. It SHALL
 require two complete interleaved audit/repair passes: **Spec→tests** first, then
 **Tests→spec**. The first inspects each existing scenario against applicable
 production-boundary E2E setup/calls/assertions/cleanup and immediately adds exact
@@ -336,7 +343,7 @@ range/HEAD, working-tree scope, both passes, repairs and validation result.
 
 #### Scenario: (SPEC-006-a) Reconcile uses the last marker
 - **WHEN** an agent calls reconcile
-- **THEN** its instruction requires auditing the marker range through HEAD plus staged, unstaged and untracked changes, rather than silently substituting an unrelated base
+- **THEN** its instruction requires auditing from the recorded marker SHA when reachable or from the commit that last added/updated `specs/.reconcile-marker` after a squash merge, falling back to `main` or `master` merge-base when absent/malformed, through HEAD plus staged, unstaged and untracked changes rather than silently substituting an unrelated base
 - **Implementation:** [`reconcile`](../../spec-mcp/src/authority.rs)
 - **Tests:** [`workflow_authorities_and_inventory`](../../spec-mcp/tests/e2e_stdio.rs)
 
@@ -362,9 +369,15 @@ item per task. Each milestone heading SHALL carry its invisible stable
 checklist item whose bold `**TASK-ID — title**` line carries no visible link or
 status symbol and is preceded on its own line by its invisible stable
 `task-<milestone-id>-<task-id>` anchor, keeping the checklist item real
-Markdown list syntax, with the curated nonblank description
-and a concise `Implements:` Markdown implementation link beneath it as indented
-child bullets. Milestone completion SHALL remain an internal aggregate of its
+Markdown list syntax, with the curated nonblank description,
+a concise `Implements:` Markdown implementation link, and a required `Blocked-by:`
+bullet beneath it as indented child bullets. `Blocked-by:` SHALL render as
+`Blocked-by: None` when unblocked (empty `blocked_by` list), or as a
+comma-separated list of prerequisite roadmap tasks (`MILESTONE-ID/TASK-ID`), full
+milestones (`MILESTONE-ID`), and optional external blockers (`external: <ref>`).
+Missing `Blocked-by:` bullets, unknown or self-referencing internal blockers, and
+internal blocker cycles SHALL fail validation with an instruction to evaluate
+prerequisite tasks/milestones and external blockers. Milestone completion SHALL remain an internal aggregate of its
 task checkbox states and SHALL not be displayed. An `- **Implementation:**`
 link to `../roadmap.md#task-<milestone-id>-<task-id>` SHALL resolve to an
 existing roadmap task. The milestone/checklist ordering and curated task
@@ -424,6 +437,12 @@ content remain stable.
 - **Implementation:** [`resolve_roadmap_references`](../../spec-mcp/src/spec_engine/spec_parser/roadmap_refs.rs), [`parse_roadmap`](../../spec-mcp/src/spec_engine/roadmap/parse.rs), [`validate`](../../spec-mcp/src/spec_engine/repository.rs)
 - **Tests:** [`spec_mcp_rejects_malformed_roadmap_without_writing`](../../spec-mcp/tests/e2e_stdio.rs)
 
+#### Scenario: (SPEC-007-j) Roadmap task blockers are validated and rendered
+- **WHEN** a roadmap task omits `Blocked-by:`, lists an unknown/self/cyclic internal blocker, or declares valid `None`, task, milestone, and `external:` blockers
+- **THEN** missing `Blocked-by:` fails validation with an instruction to evaluate prerequisite tasks/milestones and external blockers without writing generated files, invalid or cyclic internal blockers fail closed, and valid blockers render canonically (`Blocked-by: None` when empty) and appear on `list-tasks`
+- **Implementation:** [`parse_roadmap_task_bullets`](../../spec-mcp/src/spec_engine/roadmap/syntax.rs), [`validate_blockers`](../../spec-mcp/src/spec_engine/roadmap/blockers.rs), [`render_roadmap_block`](../../spec-mcp/src/spec_engine/rendering/roadmap.rs)
+- **Tests:** [`spec_mcp_rejects_malformed_roadmap_without_writing`](../../spec-mcp/tests/e2e_stdio.rs), [`roadmap_discovery_and_selection`](../../spec-mcp/tests/e2e_stdio.rs)
+
 ### Requirement: SPEC-008 Activation marker setup
 
 `setup` SHALL idempotently ensure the exact activation paragraph below in root
@@ -482,14 +501,19 @@ Roadmap queries SHALL reuse the existing parser/model and return read-only thin
 projections. `list_milestones` SHALL return compact ordered summaries with stable
 `milestone_id`, title, anchor and task/completion counts. `list_tasks` SHALL
 require one exact milestone identifier and return its ordered task
-id/title/completed/anchor records plus compact milestone context. Missing,
+id/title/completed/anchor/blocked_by records plus compact milestone context. Missing,
 unknown, ambiguous selectors and malformed roadmap state SHALL return issues
-only with no partial or guessed work. `next_task` SHALL select the first
-unchecked task in authored milestone order then authored task order, not lexical
-ID order, and return milestone/task identity, title, state, canonical path,
-description and Implements link. Selection SHALL not reserve, mutate, infer
-dependencies or invent work from coverage gaps. Absent/all-complete state SHALL
-return `task:null` with `no_roadmap`/`all_complete` reason. Repository queries
+only with no partial or guessed work. `next_task` SHALL return all incomplete
+tasks with no incomplete internal blockers (unblocked tasks plus tasks blocked
+only by `external:` blockers) in authored milestone order then authored task
+order, not lexical ID order, returning each task's milestone/task identity,
+title, state, canonical path, description, Implements link, `blocked_by`, and
+`external_blockers`. For tasks blocked only by external blockers, `next_task`
+SHALL include a note stating that at last check the task was blocked by external
+blocker(s) and instructing to check if possible whether it is still blocked and
+update `specs/roadmap.md` accordingly. Selection SHALL not reserve, mutate, or
+invent work from coverage gaps. Absent/all-complete/all-blocked state SHALL
+return `tasks: []` with `no_roadmap`/`all_complete`/`all_blocked` reason. Repository queries
 SHALL share cwd/origin authorization without requiring specs or an AGENTS marker;
 repository-independent instruction tools SHALL need neither cwd nor authority
 over a target repository.
@@ -507,8 +531,8 @@ over a target repository.
 - **Tests:** [`bootstrap_from_authority_examples`](../../spec-mcp/tests/e2e_stdio.rs)
 
 #### Scenario: (SPEC-009-c) Roadmap discovery and next task preserve authored order
-- **WHEN** milestones/tasks have mixed checkbox states and nonlexical IDs
-- **THEN** compact progressive discovery preserves authored order/counts/identity, and next_task returns the first unchecked task with actionable context without mutating or reserving it
+- **WHEN** milestones/tasks have mixed checkbox states, nonlexical IDs, and internal/milestone/external blockers
+- **THEN** compact progressive discovery preserves authored order/counts/identity/blockers, and next_task returns all unblocked and external-only blocked incomplete tasks in authored order with actionable context and external-blocker recheck notes without mutating or reserving them
 - **Implementation:** [`task_query`](../../spec-mcp/src/spec_engine/queries.rs)
 - **Tests:** [`roadmap_discovery_and_selection`](../../spec-mcp/tests/e2e_stdio.rs)
 

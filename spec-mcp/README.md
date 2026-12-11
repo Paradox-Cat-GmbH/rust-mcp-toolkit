@@ -35,7 +35,7 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | Native CLI | `list-scenarios --requirement-code CODE` | Read-only direct scenario evidence for one exact, unambiguous requirement code. |
 | Native CLI | `list-milestones` | Ordered milestones from the optional roadmap. |
 | Native CLI | `list-tasks --milestone-id ID` | Ordered tasks under one exact milestone ID. |
-| Native CLI | `next-task` | First unfinished repository-defined task; no reservation or mutation. |
+| Native CLI | `next-task` | All unblocked (and external-only blocked) unfinished tasks in authored order; no reservation or mutation. |
 | Native CLI | `validate` | Validate authored sources/evidence and repair only generated surfaces; may write generated files and returns aggregate totals, not the detailed hierarchy. It does not run product tests, author requirements, judge implementation, or advance the reconcile marker. |
 | Native CLI | `setup` | Idempotently ensure only the exact root activation marker. |
 | Native CLI | `check-config` | Check startup allowlist syntax without repository access, Git lookup, or writes. |

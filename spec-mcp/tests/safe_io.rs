@@ -288,7 +288,7 @@ fn git_repository(root: &Path, origin: &str) -> std::io::Result<()> {
 
 fn roadmap_with_description(description: &str) -> String {
     format!(
-        "# Roadmap\n\n{ROADMAP_START}\n\n<a id=\"milestone-001-long\"></a>\n## MILESTONE-001 — Long\n\n<a id=\"task-milestone-001-task-001\"></a>\n- [ ] **TASK-001 — Large task**\n  - {description}\n  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n\n{ROADMAP_END}\n"
+        "# Roadmap\n\n{ROADMAP_START}\n\n<a id=\"milestone-001-long\"></a>\n## MILESTONE-001 — Long\n\n<a id=\"task-milestone-001-task-001\"></a>\n- [ ] **TASK-001 — Large task**\n  - {description}\n  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n  - Blocked-by: None\n\n{ROADMAP_END}\n"
     )
 }
 

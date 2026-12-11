@@ -72,6 +72,7 @@ pub(crate) struct RoadmapTask {
     pub(super) description: String,
     #[serde(skip)]
     pub(super) implements: String,
+    pub blocked_by: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]

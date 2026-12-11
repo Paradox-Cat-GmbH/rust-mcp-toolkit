@@ -6,6 +6,7 @@ use super::super::ROADMAP_PATH;
 use super::super::diagnostics::error_issue_with_snapshot;
 use super::super::io::{RepositoryIo, slug};
 use super::super::model::{EvaluationTracker, Issue, RoadmapMilestone, RoadmapTask, RoadmapView};
+use super::blockers::validate_blockers;
 use super::syntax::{
     is_milestone_section_start, parse_roadmap_anchor_line, parse_roadmap_milestone_heading,
     parse_roadmap_task_bullets, parse_roadmap_task_item,
@@ -22,6 +23,7 @@ struct ParsedRoadmapRow {
     task_completed: bool,
     description: String,
     implements: String,
+    blocked_by: Vec<String>,
     line: usize,
 }
 
@@ -62,6 +64,7 @@ fn assemble_roadmap(
     let mut milestones: Vec<RoadmapMilestone> = Vec::new();
     let mut milestone_positions = BTreeMap::new();
     let mut task_anchors = BTreeMap::new();
+    let mut task_lines = BTreeMap::new();
 
     for row in rows {
         let expected_milestone_anchor =
@@ -132,6 +135,7 @@ fn assemble_roadmap(
                 tracker.snapshot(),
             ));
         }
+        task_lines.insert((row.milestone_id.clone(), row.task_id.clone()), row.line);
         milestones[milestone_position].tasks.push(RoadmapTask {
             id: row.task_id,
             title: row.task_title,
@@ -139,9 +143,11 @@ fn assemble_roadmap(
             anchor: row.task_anchor,
             description: row.description,
             implements: row.implements,
+            blocked_by: row.blocked_by,
         });
     }
 
+    validate_blockers(&milestones, &task_lines, tracker, issues);
     complete_roadmap(milestones, tracker, issues)
 }
 
@@ -449,11 +455,11 @@ fn parse_roadmap_task(
         bullets.push(trimmed[2..].trim());
         position += 1;
     }
-    let (description, implements) = match parse_roadmap_task_bullets(&bullets) {
+    let (description, implements, blocked_by) = match parse_roadmap_task_bullets(&bullets) {
         Ok(value) => value,
-        Err(message) => {
+        Err((rule, message)) => {
             issues.push(error_issue_with_snapshot(
-                RuleId::RoadmapTaskBullets,
+                rule,
                 ROADMAP_PATH,
                 Some(line_number),
                 message,
@@ -473,6 +479,7 @@ fn parse_roadmap_task(
             task_completed,
             description: description.to_string(),
             implements: implements.to_string(),
+            blocked_by,
             line: line_number,
         },
         position,

@@ -143,11 +143,13 @@ const ROADMAP: &str = r#"# Roadmap
 - [x] **TASK-009 — Done**
   - Already verified.
   - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: None
 
 <a id="task-milestone-009-task-008"></a>
 - [ ] **TASK-008 — Next**
   - Implement the next public behavior.
   - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: None
 
 <a id="milestone-001-later"></a>
 ## MILESTONE-001 — Later
@@ -156,6 +158,7 @@ const ROADMAP: &str = r#"# Roadmap
 - [ ] **TASK-001 — Later task**
   - Work after the first milestone.
   - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: None
 
 <!-- SPEC-MCP:ROADMAP-TABLE:END -->
 "#;
@@ -346,6 +349,11 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         );
     }
     let spec = authority(&client, "spec-auth").await?;
+    assert!(
+        spec["validation_contract"]
+            .to_string()
+            .contains("roadmap.task-blocked-by")
+    );
     let instruction = spec["instruction"].as_str().unwrap();
     for phrase in [
         "Before planning",
@@ -369,7 +377,11 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     let tasks = authority(&client, "task-auth").await?;
     let task_instruction = tasks["instruction"].as_str().unwrap();
     for phrase in [
-        "FIRST unchecked",
+        "Blocked-by: None",
+        "MILESTONE-ID/TASK-ID",
+        "full MILESTONE-ID milestones",
+        "external: <ref>",
+        "next-task returns all unblocked and external-only blocked incomplete tasks",
         "Definition of Done",
         "Explicit user requests",
         "no mutation API",
@@ -383,9 +395,11 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     assert!(text.find("Spec→tests FIRST").unwrap() < text.find("Tests→spec SECOND").unwrap());
     for phrase in [
         "Receiving this instruction does not inspect Git, modify files or certify an audit.",
-        "Read specs/.reconcile-marker and validate a full existing commit SHA.",
-        "If missing/malformed, resolve a deterministic base with git merge-base main HEAD and REPORT that initialization choice; if unavailable report the blocker, never silently substitute an unrelated base. Record effective base and HEAD.",
-        "Audit marker..HEAD plus staged, unstaged AND untracked changes.",
+        "recorded full SHA may no longer exist in Git history",
+        "commit that last added/updated specs/.reconcile-marker",
+        "git log -n 1 --format=%H -- specs/.reconcile-marker",
+        "git merge-base main HEAD or git merge-base master HEAD",
+        "Audit <effective-base>..HEAD plus staged, unstaged AND untracked changes.",
         "Spec→tests FIRST: for every existing scenario inspect applicable production-boundary E2E tests' setup/calls/assertions/cleanup against observable WHEN/THEN semantics.",
         "staged, unstaged AND untracked",
         "IMMEDIATELY",
@@ -451,10 +465,11 @@ async fn bootstrap_from_authority_examples() -> TestResult {
     )?;
     let with_tasks = call(&client, "validate", json!({})).await?;
     assert_eq!(with_tasks["valid"], true, "{with_tasks}");
-    assert_eq!(
-        call(&client, "next_task", json!({})).await?["task"]["task_id"],
-        "TASK-001"
-    );
+    let next = call(&client, "next_task", json!({})).await?;
+    assert_eq!(next["tasks"][0]["task_id"], "TASK-001");
+    assert_eq!(next["tasks"][0]["blocked_by"], json!([]));
+    assert_eq!(next["tasks"][0]["external_blockers"], json!([]));
+    assert!(next["tasks"][0].get("note").is_none());
     let before = snapshot(root);
     let second = call(&client, "validate", json!({})).await?;
     assert_eq!(second["repaired"], false);
@@ -594,8 +609,12 @@ async fn exact_activation_gate() -> TestResult {
 // Stable task identity and checkbox state govern deterministic selection.
 // Scenario: (SPEC-009-d) | specs/spec-mcp/spec.md#scenario-absent-complete-or-invalid-roadmaps-have-explicit-results
 // No task model is required; malformed state never yields guessed tasks.
-// Proves: discovery, selection, missing-state and selector errors share existing roadmap semantics without writes or spec prerequisites.
-// Flow: start an empty target, query absent roadmap, author multiple out-of-ID-order milestones, inspect summaries/tasks/selection, complete tasks progressively, inject malformed state and bad selectors, compare snapshots and close server.
+// Requirement: (SPEC-007) | specs/spec-mcp/spec.md#requirement-spec-007-roadmap-backed-implementation-references
+// Roadmap blockers are validated and preserved in generated state.
+// Scenario: (SPEC-007-j) | specs/spec-mcp/spec.md#scenario-roadmap-task-blockers-are-validated-and-rendered
+// Task, milestone, and external blockers are exposed and rendered canonically.
+// Proves: ordered discovery and blocker-aware selection expose authored task state, while validation preserves blockers and malformed state fails closed.
+// Flow: query an absent roadmap, author milestones and blockers, inspect discovery and selection, validate twice, complete prerequisites progressively, reject malformed state and selectors, compare snapshots and close.
 #[tokio::test]
 async fn roadmap_discovery_and_selection() -> TestResult {
     let temp = TempDir::new()?;
@@ -606,7 +625,7 @@ async fn roadmap_discovery_and_selection() -> TestResult {
         json!([])
     );
     let absent = call(&client, "next_task", json!({})).await?;
-    assert!(absent["task"].is_null());
+    assert_eq!(absent["tasks"], json!([]));
     assert_eq!(absent["reason"], "no_roadmap");
     fs::create_dir(root.join("specs"))?;
     fs::write(root.join("specs/roadmap.md"), ROADMAP)?;
@@ -647,18 +666,23 @@ async fn roadmap_discovery_and_selection() -> TestResult {
     assert_eq!(tasks["milestone"]["milestone_id"], "MILESTONE-009");
     assert_eq!(tasks["milestone"]["title"], "First");
     assert_eq!(tasks["milestone"]["anchor"], "milestone-009-first");
-    assert_keys(&tasks["tasks"][0], &["id", "title", "completed", "anchor"]);
+    assert_keys(
+        &tasks["tasks"][0],
+        &["id", "title", "completed", "anchor", "blocked_by"],
+    );
     assert_eq!(tasks["tasks"][0]["id"], "TASK-009");
     assert_eq!(tasks["tasks"][0]["title"], "Done");
     assert_eq!(tasks["tasks"][0]["completed"], true);
     assert_eq!(tasks["tasks"][0]["anchor"], "task-milestone-009-task-009");
+    assert_eq!(tasks["tasks"][0]["blocked_by"], json!([]));
     assert_eq!(tasks["tasks"][1]["id"], "TASK-008");
     assert_eq!(tasks["tasks"][1]["title"], "Next");
     assert_eq!(tasks["tasks"][1]["completed"], false);
     assert_eq!(tasks["tasks"][1]["anchor"], "task-milestone-009-task-008");
+    assert_eq!(tasks["tasks"][1]["blocked_by"], json!([]));
     let next = call(&client, "next_task", json!({})).await?;
     assert_keys(
-        &next["task"],
+        &next["tasks"][0],
         &[
             "milestone_id",
             "task_id",
@@ -667,22 +691,28 @@ async fn roadmap_discovery_and_selection() -> TestResult {
             "path",
             "description",
             "implements",
+            "blocked_by",
+            "external_blockers",
         ],
     );
-    assert_eq!(next["task"]["milestone_id"], "MILESTONE-009");
-    assert_eq!(next["task"]["task_id"], "TASK-008");
-    assert_eq!(next["task"]["title"], "Next");
-    assert_eq!(next["task"]["completed"], false);
+    assert_eq!(next["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(next["tasks"][0]["milestone_id"], "MILESTONE-009");
+    assert_eq!(next["tasks"][0]["task_id"], "TASK-008");
+    assert_eq!(next["tasks"][0]["title"], "Next");
+    assert_eq!(next["tasks"][0]["completed"], false);
+    assert_eq!(next["tasks"][0]["blocked_by"], json!([]));
+    assert_eq!(next["tasks"][0]["external_blockers"], json!([]));
+    assert!(next["tasks"][0].get("note").is_none());
     assert_eq!(
-        next["task"]["path"],
+        next["tasks"][0]["path"],
         "specs/roadmap.md#task-milestone-009-task-008"
     );
     assert_eq!(
-        next["task"]["description"],
+        next["tasks"][0]["description"],
         "Implement the next public behavior."
     );
     assert!(
-        next["task"]["implements"]
+        next["tasks"][0]["implements"]
             .as_str()
             .unwrap()
             .contains("demo/spec.md#requirement-demo-001-readiness")
@@ -701,7 +731,7 @@ async fn roadmap_discovery_and_selection() -> TestResult {
         ROADMAP.replace("- [ ] **TASK-008", "- [x] **TASK-008"),
     )?;
     assert_eq!(
-        call(&client, "next_task", json!({})).await?["task"]["milestone_id"],
+        call(&client, "next_task", json!({})).await?["tasks"][0]["milestone_id"],
         "MILESTONE-001"
     );
     fs::write(
@@ -709,8 +739,118 @@ async fn roadmap_discovery_and_selection() -> TestResult {
         ROADMAP.replace("- [ ]", "- [x]"),
     )?;
     let complete = call(&client, "next_task", json!({})).await?;
-    assert!(complete["task"].is_null());
+    assert_eq!(complete["tasks"], json!([]));
     assert_eq!(complete["reason"], "all_complete");
+
+    fixture(root)?;
+    let extra_tasks = r#"
+<a id="task-milestone-001-task-002"></a>
+- [ ] **TASK-002 — Task dependency**
+  - Wait for a task.
+  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: MILESTONE-009/TASK-008
+
+<a id="task-milestone-001-task-003"></a>
+- [ ] **TASK-003 — External dependency**
+  - Check the external dependency.
+  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: external: JIRA-123
+
+<a id="task-milestone-001-task-004"></a>
+- [ ] **TASK-004 — Mixed dependencies**
+  - Wait for both dependencies.
+  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)
+  - Blocked-by: MILESTONE-009/TASK-008, external: JIRA-456
+
+"#;
+    let blocked = ROADMAP
+        .replace("- [x] **TASK-009", "- [ ] **TASK-009")
+        .replace(
+            "  - Work after the first milestone.\n  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n  - Blocked-by: None",
+            "  - Work after the first milestone.\n  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n  - Blocked-by: MILESTONE-009",
+        )
+        .replace("<!-- SPEC-MCP:ROADMAP-TABLE:END -->", &format!("{extra_tasks}<!-- SPEC-MCP:ROADMAP-TABLE:END -->"));
+    fs::write(root.join("specs/roadmap.md"), &blocked)?;
+    let listed = call(
+        &client,
+        "list_tasks",
+        json!({"milestone_id":"MILESTONE-001"}),
+    )
+    .await?;
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 4);
+    for (task, blockers) in listed["tasks"].as_array().unwrap().iter().zip([
+        json!(["MILESTONE-009"]),
+        json!(["MILESTONE-009/TASK-008"]),
+        json!(["external: JIRA-123"]),
+        json!(["MILESTONE-009/TASK-008", "external: JIRA-456"]),
+    ]) {
+        assert_eq!(task["blocked_by"], blockers);
+    }
+    let next = call(&client, "next_task", json!({})).await?;
+    let tasks = next["tasks"].as_array().unwrap();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|t| t["task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["TASK-009", "TASK-008", "TASK-003"]
+    );
+    assert_eq!(tasks[2]["blocked_by"], json!(["external: JIRA-123"]));
+    assert_eq!(tasks[2]["external_blockers"], json!(["JIRA-123"]));
+    let note = tasks[2]["note"].as_str().unwrap();
+    for phrase in [
+        "last check",
+        "external blocker(s)",
+        "Check if possible whether it is still blocked",
+        "update specs/roadmap.md",
+    ] {
+        assert!(note.contains(phrase), "{note}");
+    }
+    let validated = call(&client, "validate", json!({})).await?;
+    assert_eq!(validated["valid"], true, "{validated}");
+    let rendered = fs::read_to_string(root.join("specs/roadmap.md"))?;
+    for blocker in [
+        "None",
+        "MILESTONE-009",
+        "MILESTONE-009/TASK-008",
+        "external: JIRA-123",
+        "MILESTONE-009/TASK-008, external: JIRA-456",
+    ] {
+        assert!(rendered.contains(&format!("  - Blocked-by: {blocker}\n")));
+    }
+    let before = snapshot(root);
+    assert_eq!(
+        call(&client, "validate", json!({})).await?["repaired"],
+        false
+    );
+    assert_eq!(before, snapshot(root));
+    let task_done = blocked.replace("- [ ] **TASK-008", "- [x] **TASK-008");
+    fs::write(root.join("specs/roadmap.md"), &task_done)?;
+    let next = call(&client, "next_task", json!({})).await?;
+    let tasks = next["tasks"].as_array().unwrap();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|t| t["task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["TASK-009", "TASK-002", "TASK-003", "TASK-004"]
+    );
+    assert_eq!(tasks[3]["external_blockers"], json!(["JIRA-456"]));
+    fs::write(
+        root.join("specs/roadmap.md"),
+        task_done.replace("- [ ] **TASK-009", "- [x] **TASK-009"),
+    )?;
+    let next = call(&client, "next_task", json!({})).await?;
+    assert_eq!(
+        next["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["TASK-001", "TASK-002", "TASK-003", "TASK-004"]
+    );
+
     for invalid in [
         ROADMAP.replace("- [ ]", "- [?]"),
         ROADMAP.replace("task-milestone-009-task-008", "task-milestone-009-task-009"),
@@ -1429,9 +1569,11 @@ async fn spec_mcp_repairs_roadmap_overview() -> TestResult {
     assert_eq!(tasks["tasks"][0]["id"], "TASK-009");
     assert_eq!(tasks["tasks"][0]["title"], "Done");
     assert_eq!(tasks["tasks"][0]["completed"], true);
+    assert_eq!(tasks["tasks"][0]["blocked_by"], json!([]));
     assert_eq!(tasks["tasks"][1]["id"], "TASK-008");
     assert_eq!(tasks["tasks"][1]["title"], "Next");
     assert_eq!(tasks["tasks"][1]["completed"], false);
+    assert_eq!(tasks["tasks"][1]["blocked_by"], json!([]));
     assert_eq!(tasks["tasks"][0]["anchor"], "task-milestone-009-task-009");
     assert_eq!(tasks["tasks"][1]["anchor"], "task-milestone-009-task-008");
     let scenarios = call(
@@ -1484,6 +1626,10 @@ async fn spec_mcp_repairs_roadmap_overview() -> TestResult {
         ROADMAP.contains("<a id=\"task-milestone-009-task-008\"></a>\n- [ ] **TASK-008 — Next**\n")
     );
     assert!(ROADMAP.contains("  - Implement the next public behavior.\n"));
+    assert_eq!(
+        rendered_roadmap.matches("  - Blocked-by: None\n").count(),
+        3
+    );
     assert!(
         ROADMAP
             .contains("  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n")
@@ -1507,12 +1653,14 @@ async fn spec_mcp_repairs_roadmap_overview() -> TestResult {
 // A task needs a nonblank curated description.
 // Scenario: (SPEC-007-i) | specs/spec-mcp/spec.md#scenario-invalid-roadmap-references-prevent-writes
 // References must resolve to existing tasks.
+// Scenario: (SPEC-007-j) | specs/spec-mcp/spec.md#scenario-roadmap-task-blockers-are-validated-and-rendered
+// Missing, invalid, self-referential, and cyclic blockers fail closed.
 // Requirement: (SPEC-004) | specs/spec-mcp/spec.md#requirement-spec-004-overview-consistency-validation
 // Invalid owned legacy markers also prevent writes.
 // Scenario: (SPEC-004-e) | specs/spec-mcp/spec.md#scenario-malformed-legacy-roadmap-markers-prevent-writes
 // Malformed legacy owned blocks cannot be silently discarded.
-// Proves: malformed roadmap structure, unresolved implementation references, and unmatched or duplicate legacy roadmap markers stop all generated writes.
-// Flow: inject malformed task/heading/bullet/anchor/reference and unmatched/duplicate legacy-marker variants, call validate over stdio, assert marker diagnostics and compare complete snapshots, close servers.
+// Proves: malformed roadmap structure, invalid blockers, unresolved references, and unmatched or duplicate legacy roadmap markers stop all generated writes.
+// Flow: inject malformed tasks, blockers, references and legacy markers, call validate over stdio, assert diagnostics and compare complete snapshots, close servers.
 #[tokio::test]
 async fn spec_mcp_rejects_malformed_roadmap_without_writing() -> TestResult {
     let variants = [
@@ -1572,6 +1720,51 @@ async fn spec_mcp_rejects_malformed_roadmap_without_writing() -> TestResult {
         assert_eq!(before, snapshot(temp.path()));
         client.close().await?;
     }
+    let task_008_bullet = "  - Implement the next public behavior.\n  - Implements: [Readiness](demo/spec.md#requirement-demo-001-readiness)\n  - Blocked-by: None";
+    let blocked_by = |value: &str| {
+        ROADMAP.replace(
+            task_008_bullet,
+            &task_008_bullet.replace("Blocked-by: None", &format!("Blocked-by: {value}")),
+        )
+    };
+    let cycle = blocked_by("MILESTONE-009/TASK-009").replacen(
+        "Blocked-by: None",
+        "Blocked-by: MILESTONE-009/TASK-008",
+        1,
+    );
+    let variants = [
+        ROADMAP.replacen("  - Blocked-by: None\n", "", 1),
+        blocked_by("MILESTONE-999"),
+        blocked_by("MILESTONE-001/TASK-999"),
+        blocked_by("MILESTONE-009/TASK-008"),
+        blocked_by("MILESTONE-009"),
+        cycle,
+        blocked_by("None, external: JIRA-123"),
+        blocked_by("external:"),
+    ];
+    let temp = TempDir::new()?;
+    fixture(temp.path())?;
+    let mut client = spawn(temp.path(), &[]).await?;
+    for (index, roadmap) in variants.into_iter().enumerate() {
+        fs::write(temp.path().join("specs/roadmap.md"), roadmap)?;
+        let before = snapshot(temp.path());
+        let result = call(&client, "validate", json!({})).await?;
+        failure(&result);
+        let issue = result["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|issue| issue["rule_id"] == "roadmap.task-blocked-by")
+            .unwrap_or_else(|| panic!("{result}"));
+        if index == 0 {
+            let fix = issue["fix"].as_str().unwrap();
+            for phrase in ["Evaluate", "tasks", "milestones", "external:"] {
+                assert!(fix.contains(phrase), "{fix}");
+            }
+        }
+        assert_eq!(before, snapshot(temp.path()));
+    }
+    client.close().await?;
     Ok(())
 }
 
@@ -1820,7 +2013,7 @@ async fn spec_mcp_enforces_allow_repo_for_request_cwd() -> TestResult {
                 );
             }
             "list_tasks" => assert_eq!(result["tasks"][0]["id"], "TASK-009", "{result}"),
-            "next_task" => assert_eq!(result["task"]["task_id"], "TASK-008", "{result}"),
+            "next_task" => assert_eq!(result["tasks"][0]["task_id"], "TASK-008", "{result}"),
             _ => unreachable!("unknown repository tool {name}"),
         }
         assert_eq!(primary_before, snapshot(allowed.path()));
