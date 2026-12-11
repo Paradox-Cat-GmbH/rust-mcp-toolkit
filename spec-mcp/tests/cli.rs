@@ -50,7 +50,7 @@ async fn cli_first_contract() {
         ),
         (
             "reconcile",
-            "Ordered marker-aware audit procedure (does not inspect Git or mutate files)",
+            "On-demand marker-aware audit procedure, only when requested by the user (does not inspect Git or mutate files)",
         ),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
@@ -76,7 +76,9 @@ async fn cli_first_contract() {
             assert!(output.status.success());
             let text = String::from_utf8_lossy(&output.stdout);
             assert!(
-                text.contains(command) && text.contains(description),
+                text.contains(command)
+                    && text.contains(description)
+                    && text.contains("reconcile only when explicitly requested by the user"),
                 "{text}"
             );
         }

@@ -26,6 +26,6 @@ pub(crate) fn setup(io: &RepositoryIo) -> Value {
     json!({
         "path": "AGENTS.md", "changed": changed,
         "activation_marker": validation_contract::ACTIVATION_MARKER,
-        "instruction": "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile for the audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources."
+        "instruction": "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile only when explicitly requested by the user for the on-demand audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources."
     })
 }

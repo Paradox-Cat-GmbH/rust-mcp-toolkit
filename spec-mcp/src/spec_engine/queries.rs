@@ -88,7 +88,7 @@ pub(crate) fn task_query(io: &RepositoryIo, query: TaskQuery<'_>) -> serde_json:
                 }
             }
             if !eligible_tasks.is_empty() {
-                json!({"tasks": eligible_tasks, "instruction": "Explicit user requests take precedence. These are all unblocked (and external-only blocked) incomplete tasks in authored milestone/task order; selection does not reserve or complete them. For tasks with external blockers, check if possible whether they are still blocked and update specs/roadmap.md accordingly. Read the linked specification, implement/test/review, reconcile and validate before recording verified completion. Repository task state is distinct from your execution plan and DoD."})
+                json!({"tasks": eligible_tasks, "instruction": "Explicit user requests take precedence. These are all unblocked (and external-only blocked) incomplete tasks in authored milestone/task order; selection does not reserve or complete them. For tasks with external blockers, check if possible whether they are still blocked and update specs/roadmap.md accordingly. Read the linked specification, update affected specs/tasks/evidence directly while authoring, implement/test/review, and run validate before recording verified completion (run reconcile only when explicitly requested by the user). Repository task state is distinct from your execution plan and DoD."})
             } else {
                 let all_tasks_completed = milestones
                     .iter()

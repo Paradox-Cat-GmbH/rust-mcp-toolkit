@@ -17,7 +17,7 @@ use tempfile::TempDir;
 mod stdio;
 use stdio::{Client, TestResult, call, spawn};
 const MARKER: &str = "This repository uses the `spec-mcp` specification workflow. For repository-changing work, use `spec-mcp` to discover and follow the applicable specification workflow.";
-const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile for the audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
+const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile only when explicitly requested by the user for the on-demand audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
 const CAPABILITY_SUMMARY_KEYS: &[&str] = &[
     "code",
     "path",
@@ -267,6 +267,10 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     for command in ["spec-auth", "task-auth", "reconcile"] {
         assert!(description.contains(command), "{description}");
     }
+    assert!(
+        description.contains("reconcile only when explicitly requested by the user"),
+        "{description}"
+    );
     assert!(!description.contains("help --section"));
     assert_eq!(tool.input_schema["required"], json!(["args"]));
     assert_eq!(tool.input_schema["additionalProperties"], false);
@@ -279,6 +283,10 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         .await?;
     let text = &usage.content[0].as_text().unwrap().text;
     assert!(text.starts_with("exit_code: 0"));
+    assert!(
+        text.contains("reconcile only when explicitly requested by the user"),
+        "{text}"
+    );
     for command in [
         "help",
         "list-capabilities",
@@ -303,7 +311,7 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         ),
         (
             "reconcile",
-            "Ordered marker-aware audit procedure (does not inspect Git or mutate files)",
+            "On-demand marker-aware audit procedure, only when requested by the user (does not inspect Git or mutate files)",
         ),
     ] {
         assert!(
@@ -364,6 +372,11 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         "acceptance criteria MUST include successful validation through spec-cli or spec_command with literal validate arguments before completion.",
         "When coverage changed, report the validate totals",
         "pull request description",
+        "During normal code authoring, update affected specs, optional roadmap and test coverage evidence linkages directly as part of the change",
+        "reconcile only when explicitly requested by the user",
+        "run validate without running reconcile",
+        "Run reconcile ONLY when explicitly requested by the user to reconcile any implied spec changes or test coverage linkages since the last reconciliation.",
+        "convert to canonical sources and validate successfully before deleting superseded inputs; run reconcile only when explicitly requested by the user",
     ] {
         assert!(instruction.contains(phrase), "{phrase}");
     }
@@ -380,6 +393,9 @@ async fn workflow_authorities_and_inventory() -> TestResult {
         "no mutation API",
         "Each roadmap task MUST represent an independently deliverable pull request.",
         "Definition-of-Done substeps and implementation, testing, review, verification or acceptance-checklist steps within a pull request belong in the execution plan or completion criteria, not as separate persisted roadmap tasks.",
+        "During authoring and after implementation/tests and review, update affected specs/tasks/evidence directly and run validate without running reconcile.",
+        "Obtain independent reviewer review, or perform and document the review gate without one.",
+        "Run reconcile only when explicitly requested by the user.",
     ] {
         assert!(task_instruction.contains(phrase), "{phrase}");
     }
@@ -388,6 +404,8 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     assert!(text.find("Spec→tests FIRST").unwrap() < text.find("Tests→spec SECOND").unwrap());
     for phrase in [
         "Receiving this instruction does not inspect Git, modify files or certify an audit.",
+        "Run reconcile ONLY when explicitly requested by the user to audit and reconcile any implied spec changes or test coverage linkages since the last reconciliation.",
+        "During normal code authoring, update specs and test coverage evidence linkages directly and run validate without running reconcile.",
         "recorded full SHA may no longer exist in Git history",
         "commit that last added/updated specs/.reconcile-marker",
         "git log -n 1 --format=%H -- specs/.reconcile-marker",
@@ -709,6 +727,13 @@ async fn roadmap_discovery_and_selection() -> TestResult {
             .as_str()
             .unwrap()
             .contains("demo/spec.md#requirement-demo-001-readiness")
+    );
+    let next_instruction = next["instruction"].as_str().unwrap();
+    assert!(
+        next_instruction.contains("update affected specs/tasks/evidence directly while authoring")
+            && next_instruction
+                .contains("run reconcile only when explicitly requested by the user"),
+        "{next_instruction}"
     );
     assert_eq!(next, call(&client, "next_task", json!({})).await?);
     for args in [

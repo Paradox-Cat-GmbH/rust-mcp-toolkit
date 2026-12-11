@@ -31,7 +31,7 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 | Native CLI | `--help` / `-h` / `help` | Print standard CLI usage and discover commands; use `<command> --help` for command usage. |
 | Native CLI | `spec-auth` | Complete versioned specification authoring, evidence, and validation guide. |
 | Native CLI | `task-auth` | Complete versioned optional roadmap authoring and task-blocker guide. |
-| Native CLI | `reconcile` | Complete versioned marker-aware audit procedure; does not inspect Git or mutate files. |
+| Native CLI | `reconcile` | On-demand marker-aware audit procedure, only when explicitly requested by the user; does not inspect Git or mutate files. |
 | Native CLI | `list-capabilities` / `list` | Read-only compact capability inventory with coverage; `list` is an alias, not another MCP tool. |
 | Native CLI | `list-requirements --capability-code CODE` | Read-only requirements and coverage for one exact capability code. |
 | Native CLI | `list-scenarios --requirement-code CODE` | Read-only direct scenario evidence for one exact, unambiguous requirement code. |
@@ -47,7 +47,7 @@ Its optional HTTP transport uses the shared Host/Origin checks described in the
 spec-cli --help
 spec-cli spec-auth
 spec-cli task-auth
-spec-cli reconcile
+spec-cli reconcile # only when explicitly requested by the user
 spec-cli list-capabilities --cwd /path/to/checkout
 spec-cli list-requirements --capability-code learning --cwd /path/to/checkout
 spec-cli list-scenarios --requirement-code LEARN-001 --cwd /path/to/checkout
@@ -80,12 +80,15 @@ write or cancellation does not roll back already-published files.
 Guide commands are repository-independent and need no local mirror. If a client
 clips its display, read its saved tool output.
 
-Agents author semantic specs/evidence/optional roadmap sources with normal editing
-tools. `setup` writes only the exact root activation marker, preserving unrelated
-bytes. `validate` checks sources/evidence before repairing only generated tables,
-backlinks/dashboard and optional roadmap layout. `reconcile`
-returns an ordered audit procedure, not an audit result. Repository task state,
-execution plans and task DoD remain distinct.
+During normal code authoring, agents update affected specs, test coverage linkages
+and optional roadmap sources directly and run `validate` without running
+`reconcile`. `setup` writes only the exact root activation marker, preserving
+unrelated bytes. `validate` checks sources/evidence before repairing only generated
+tables, backlinks/dashboard and optional roadmap layout. `reconcile` is an
+on-demand audit procedure run only when explicitly requested by the user to
+reconcile implied spec changes or test coverage linkages since the last
+reconciliation; it returns an ordered procedure, not an audit result. Repository
+task state, execution plans and task DoD remain distinct.
 
 Native stdout is complete YAML; failures have nonzero exit status and diagnostics.
 MCP returns the real process result with stdout/stderr labels.
