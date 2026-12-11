@@ -82,7 +82,7 @@ qualifies. A `PATH` match takes precedence, so use trusted server `PATH`
 entries. See the [shared CLI/output contract](../cmd-mcp/README.md#cli-first-services).
 
 ```text
-learning-cli help --section train
+learning-cli guide --section train
 learning-cli validate --repair
 ```
 
@@ -90,9 +90,9 @@ learning-cli validate --repair
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `learning_command` (`args: string[]`) | The only tool; begin with `args=["--help"]`, then pass literal CLI arguments. Calls use the pinned startup repository and cannot supply root/`cwd` parameters or override server transport/timeout settings; help and dated results include its canonical path, and unknown fields/types fail closed. Former `learning_auth` and interim `help` tools are removed. |
+| MCP | `learning_command` (`args: string[]`) | The only tool; begin with `args=["--help"]`, then pass literal CLI arguments. Calls use the pinned startup repository and cannot supply root/`cwd` parameters or override server transport/timeout settings; guide and dated results include its canonical path, and unknown fields/types fail closed. Former `learning_auth` and interim `help` tools are removed. |
 | Native CLI | `--help` | Print `learning-cli` usage. |
-| Native CLI | `help [--section SECTION] [--offset N] [--limit N]` | Index or selected guide, independent of learning-record validity; sections are `plan`, `train`, `assess`, `review`, and `record_format`. Pages use zero-based Unicode `offset` and `limit` 1–2000 (default 2000); only selected sections can be paged, and callers follow `next_offset` until null. `total_chars` marks completeness. Unknown sections/ranges return `help.query` issues; retry a truncated page with a smaller limit. Help includes the canonical repository path. |
+| Native CLI | `guide [--section SECTION] [--offset N] [--limit N]` | Index or selected guide, independent of learning-record validity; sections are `plan`, `train`, `assess`, `review`, and `record_format`. Pages use zero-based Unicode `offset` and `limit` 1–2000 (default 2000); only selected sections can be paged, and callers follow `next_offset` until null. `total_chars` marks completeness. Unknown sections/ranges return `help.query` issues; retry a truncated page with a smaller limit. Guide results include the canonical repository path. |
 | Native CLI | `list-subjects [--as-of YYYY-MM-DD]` | Compact subject summaries, selected plans, and optional evidence-backed ability. |
 | Native CLI | `list-topics --subject-id ID [--as-of YYYY-MM-DD]` | Objectives, prerequisites, judgments, and evidence for an exact discovered subject ID; IDs are not paths, and failed discovery is not an empty inventory. |
 | Native CLI | `due-reviews [--as-of YYYY-MM-DD]` | Review candidates, not permission to resume a session. |
@@ -105,7 +105,8 @@ learning-cli list-topics --subject-id software-architecture
 learning-cli due-reviews --as-of 2026-11-10
 ```
 
-Native stdout is **readable YAML**, using the shared bounded serializer. MCP
+Structured command stdout is **readable YAML**, using the shared bounded serializer;
+standard CLI help is plain text. MCP
 returns real command exit status/stdout/stderr, not direct domain YAML or typed
 `structuredContent`. Native stdout consumers decode YAML; domain field names
 and scalar types are preserved. MCP framing/schemas remain JSON.

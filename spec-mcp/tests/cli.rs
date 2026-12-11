@@ -11,9 +11,9 @@ mod contract;
 // Scenario: (SPEC-010-a) | specs/spec-mcp/spec.md#scenario-cli-and-mcp-command-interfaces
 // Offline authority help and literal command execution share the production CLI.
 // Requirement: (SPEC-009) | specs/spec-mcp/spec.md#requirement-spec-009-server-owned-workflow-authority
-// Workflow authority is discovered through help rather than standalone commands.
+// Workflow authority is discovered through help and direct commands.
 // Scenario: (SPEC-009-a) | specs/spec-mcp/spec.md#scenario-authorities-and-tool-selection-are-discoverable
-// Native CLI calls reject the former standalone authority names.
+// Native CLI calls return complete direct authority guides offline.
 // Requirement: (CMD-015) | specs/cmd/spec.md#requirement-cmd-015-cli-first-mcp-adapters
 // Shared adapters preserve literal arguments and real process results.
 // Scenario: (CMD-015-a) | specs/cmd/spec.md#scenario-native-cli-discovery
@@ -35,23 +35,64 @@ mod contract;
 // Scenario: (TRANS-004-e) | specs/transport/spec.md#scenario-companion-cli-arguments-remain-literal
 // A semicolon-bearing unknown command is rejected without creating an injected file.
 // Proves: Unix PATH fixtures select the first eligible companion, skip unusable candidates, exercise sibling fallback and cwd-anchored entries, pin the canonical pathname, and stop after selected-configuration failure; the main contract covers authority help, forwarding, linked roots and missing-both startup.
-// Flow: reject native standalone authority commands; probe ordered/missing/non-directory/directory/non-executable/looping PATH entries, empty/relative/unset PATH, canonical-path pinning after symlink retargeting, sibling fallback and selected-configuration failure; then run MCP discovery, override, linked-root and missing-both checks.
+// Flow: discover and invoke native authority commands and reject unknown commands; probe ordered/missing/non-directory/directory/non-executable/looping PATH entries, empty/relative/unset PATH, canonical-path pinning after symlink retargeting, sibling fallback and selected-configuration failure; then run MCP discovery, override, linked-root and missing-both checks.
 #[tokio::test]
 async fn cli_first_contract() {
-    for removed in ["spec-auth", "task-auth", "reconcile"] {
+    let temp = tempfile::tempdir().unwrap();
+    for (command, description) in [
+        (
+            "spec-auth",
+            "Complete specification authoring, evidence, and validation guide",
+        ),
+        (
+            "task-auth",
+            "Complete optional roadmap authoring and task-blocker guide",
+        ),
+        (
+            "reconcile",
+            "Ordered marker-aware audit procedure (does not inspect Git or mutate files)",
+        ),
+    ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
-            .arg(removed)
+            .current_dir(temp.path())
+            .args([
+                "--allow-repo",
+                "example/other",
+                "--cwd",
+                "/nonexistent/spec-mcp-test",
+                command,
+            ])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
+        assert!(output.status.success());
+        let guide: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&output.stdout).unwrap();
+        assert_eq!(guide["version"].as_str(), Some("1"));
+        assert!(guide["instruction"].as_str().unwrap().len() > 2000);
+        for help in ["--help", "-h", "help"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
+                .arg(help)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                text.contains(command) && text.contains(description),
+                "{text}"
+            );
+        }
     }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_spec-cli"))
+        .arg("unknown-command")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
     contract::verify(
         env!("CARGO_BIN_EXE_spec-cli"),
         env!("CARGO_BIN_EXE_spec-mcp"),
         "spec_command",
-        "help",
+        "spec-auth",
         "list-requirements",
         &["--bind", "--allow-repo", "--timeout-seconds"],
     )

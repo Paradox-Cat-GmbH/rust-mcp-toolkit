@@ -20,7 +20,7 @@ impl LearningServer {
     }
 
     #[tool(
-        description = "Run the Learning CLI with literal args. Start with args=['--help']; use <command> --help and help for focused guides. Compare the reported repository with the workspace automatically; matching paths need no confirmation. Save approval remains required."
+        description = "Run the Learning CLI with literal args. Start with args=['--help']; use <command> --help and guide for focused guides. Compare the reported repository with the workspace automatically; matching paths need no confirmation. Save approval remains required."
     )]
     async fn learning_command(
         &self,
@@ -44,6 +44,6 @@ impl ServerHandler for LearningServer {
         server_info.version = env!("CARGO_PKG_VERSION").into();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(server_info)
-            .with_instructions("Begin with learning_command args=['--help'], then ['help'] and the relevant focused guide. Compare the reported repository with the canonical workspace automatically; matching paths need no learner/operator confirmation. Real mismatches block local record access/saving. The startup repository is pinned; learning/save approval and Git policy remain client responsibilities.")
+            .with_instructions("Begin with learning_command args=['--help'], then ['guide'] and the relevant focused guide. Compare the reported repository with the canonical workspace automatically; matching paths need no learner/operator confirmation. Real mismatches block local record access/saving. The startup repository is pinned; learning/save approval and Git policy remain client responsibilities.")
     }
 }

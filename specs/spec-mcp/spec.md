@@ -309,7 +309,7 @@ names, types, scoped data, authorization and filesystem effects remain unchanged
 
 ### Requirement: SPEC-006 Marker-aware reconciliation instruction
 
-The `reconcile` help section SHALL return the versioned canonical procedure for the agent
+The direct `reconcile` command SHALL return the versioned canonical procedure for the agent
 to execute with normal repository/Git/discovery/editing/validation tools; it
 SHALL NOT claim to have executed an audit or mutate sources/markers. The procedure
 SHALL read `specs/.reconcile-marker`, expecting that marker commits may be
@@ -477,7 +477,7 @@ This repository uses the `spec-mcp` specification workflow. For repository-chang
 
 The MCP surface SHALL route through a lean command tool to native CLI help,
 making the complete workflow discoverable without installed specification skills.
-The `spec-auth`, `task-auth` and `reconcile` help sections SHALL return versioned bundled canonical instructions, not
+The direct `spec-auth`, `task-auth` and `reconcile` commands SHALL return versioned bundled canonical instructions, not
 semantic engines or authoring APIs. Agents SHALL author specification/evidence
 and optional persistent task sources directly using normal editing tools.
 `spec_auth` SHALL explain observable-behavior contracts, canonical schema and
@@ -520,7 +520,7 @@ over a target repository.
 
 #### Scenario: (SPEC-009-a) Authorities and tool selection are discoverable
 - **WHEN** an agent starts with the activation marker and MCP tool inventory
-- **THEN** one lean args-only adapter routes through native help to versioned complete authoring, task and reconciliation instructions and exact selectors without mutation or installed skills, the authority names are help sections rather than standalone commands or aliases, workflow authority requires successful validation and reporting changed coverage in the pull request rather than generated files, and task-auth distinguishes independently deliverable pull-request tasks from in-pull-request Definition-of-Done, implementation, testing, review, verification and acceptance-checklist steps that belong in execution plans or completion criteria rather than separate persisted roadmap tasks
+- **THEN** one lean args-only adapter routes through standard native help to direct `spec-auth`, `task-auth` and `reconcile` commands returning versioned complete instructions without mutation or installed skills, workflow authority requires successful validation and reporting changed coverage in the pull request rather than generated files, and task-auth distinguishes independently deliverable pull-request tasks from in-pull-request Definition-of-Done, implementation, testing, review, verification and acceptance-checklist steps that belong in execution plans or completion criteria rather than separate persisted roadmap tasks
 - **Implementation:** [Command adapter](../../spec-mcp/src/main.rs), [`authority`](../../spec-mcp/src/authority.rs)
 - **Tests:** [`workflow_authorities_and_inventory`](../../spec-mcp/tests/e2e_stdio.rs)
 
@@ -544,23 +544,23 @@ over a target repository.
 
 ### Requirement: SPEC-010 CLI frontends
 
-The package SHALL ship `spec-cli` beside `spec-mcp`, exposing offline top-level/command help, complete focused authority and all existing discovery/setup/validation operations. Workflow authority SHALL be available only through `help --section SECTION`; top-level help SHALL lead to `help`, whose index lists `spec-auth`, `task-auth` and `reconcile`. Those section names SHALL NOT be standalone commands or compatibility aliases. MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Each selected authority SHALL return its complete versioned structured guide in one request, including applicable bootstrap/evidence examples and validation contract, without pagination options or metadata and without a local-mirror prerequisite. The shared tool output safety ceiling remains applicable.
+The package SHALL ship `spec-cli` beside `spec-mcp`, exposing standard offline Clap top-level/command help (`--help`, `-h`, and `help`), complete focused authority and all existing discovery/setup/validation operations. Top-level help SHALL list and briefly describe direct `spec-auth`, `task-auth` and `reconcile` commands. MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Each authority command SHALL return its complete versioned structured guide in one request, including applicable bootstrap/evidence examples and validation contract, without pagination options or metadata and without a local-mirror prerequisite. The shared tool output safety ceiling remains applicable.
 
 #### Scenario: (SPEC-010-a) CLI and MCP command interfaces
-- **WHEN** clients use native authority help and the MCP command adapter
-- **THEN** discovery works offline, native/MCP results agree, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
+- **WHEN** clients use standard native help, direct authority commands and the MCP command adapter
+- **THEN** discovery works offline, help lists and describes the guide commands, native/MCP results agree, unknown subcommands, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
 - **Implementation:** [CLI](../../spec-mcp/src/lib.rs), [Adapter](../../spec-mcp/src/main.rs), [Shared wrapper](../../cmd-mcp/src/cli_wrapper.rs)
 - **Tests:** [CLI contract](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (SPEC-010-b) Focused authority retrieval
-- **WHEN** clients select each authority through CLI or MCP help or supply invalid section or removed pagination options
+- **WHEN** clients invoke each direct authority command through CLI or MCP or supply unknown subcommands or pagination options
 - **THEN** each request returns the complete versioned structured guide, including applicable examples and validation contract, without pagination metadata, and invalid inputs fail explicitly without local mirrors or repository mutation
 - **Implementation:** [Focused CLI help](../../spec-mcp/src/lib.rs), [Bundled authorities](../../spec-mcp/src/authority.rs)
 - **Tests:** [Authority discovery](../../spec-mcp/tests/e2e_stdio.rs)
 
 #### Scenario: (SPEC-010-c) HTTP command adapter and bind policy
 - **WHEN** clients start the Spec daemon on numeric loopback HTTP, connect independently, or request public/nonnumeric startup binds
-- **THEN** the single command adapter supports help/setup and persistent subsequent queries across private session lifetimes, while unsafe binds fail without serving or changing files
+- **THEN** the single command adapter supports standard `--help` and setup and persistent subsequent queries across private session lifetimes, while unsafe binds fail without serving or changing files
 - **Implementation:** [HTTP adapter](../../spec-mcp/src/main.rs), [Shared transport](../../cmd-mcp/src/lib.rs)
 - **Tests:** [HTTP wiring and bind rejection](../../spec-mcp/tests/http.rs)
 

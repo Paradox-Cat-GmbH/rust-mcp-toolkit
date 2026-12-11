@@ -1,6 +1,6 @@
 # Assessment
 
-Agree on bounded assessment scope and explicit criteria before starting. Initial diagnostics or standalone assessments may omit plan_revision when explicitly agreed; otherwise use the accepted revision and its topics. Read `help --section record_format` for exact fields, navigation and evidence constraints.
+Agree on bounded assessment scope and explicit criteria before starting. Initial diagnostics or standalone assessments may omit plan_revision when explicitly agreed; otherwise use the accepted revision and its topics. Read `guide --section record_format` for exact fields, navigation and evidence constraints.
 
 Use `kind: assessment`, `process: assess`. Do not save unseen solutions or fabricate attempts before responses exist. Preserve verbatim versus summary, actual assistance, clear versus uncertain grading, outcome, rationale and limitations. Confidence is optional, collected before feedback, never inferred.
 

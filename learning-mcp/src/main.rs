@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 #[derive(Debug, Parser)]
 #[command(
     name = "learning-mcp",
-    about = "MCP wrapper for learning-cli; begin with learning_command args=['--help']"
+    about = "MCP wrapper for learning-cli; begin with learning_command args=['--help'], then ['guide'] for focused guides"
 )]
 struct Cli {
     /// Serve Streamable HTTP at /mcp instead of stdio. Numeric loopback host:port only.

@@ -259,7 +259,7 @@ fn validate_agents_policy(
             RuleId::AgentsActivationMarker,
             "AGENTS.md",
             None,
-            "missing exact spec-mcp activation marker; run setup, then use help --section spec-auth",
+            "missing exact spec-mcp activation marker; run setup, then use spec-auth",
             tracker.snapshot(),
         ));
     }

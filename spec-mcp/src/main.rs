@@ -23,7 +23,7 @@ struct Server {
 #[rmcp::tool_router(server_handler)]
 impl Server {
     #[tool(
-        description = "Run the Spec CLI with literal args. Start with args=['--help']; help --section returns a complete guide. Startup authorization is pinned. Validate repairs generated surfaces; setup writes only activation."
+        description = "Run the Spec CLI with literal args. Start with args=['--help']; run spec-auth, task-auth, or reconcile for complete guides. Startup authorization is pinned. Validate repairs generated surfaces; setup writes only activation."
     )]
     async fn spec_command(
         &self,

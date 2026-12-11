@@ -12,8 +12,7 @@ use std::path::Path;
 #[derive(Parser)]
 #[command(
     name = "spec-cli",
-    about = "Repository specifications. Start with --help, then help for focused authority. Validate repairs generated surfaces; setup writes only the activation marker.",
-    disable_help_subcommand = true
+    about = "Repository specifications. Start with --help; run spec-auth, task-auth, or reconcile for complete guides. Validate repairs generated surfaces; setup writes only the activation marker."
 )]
 struct Cli {
     /// Startup authorization identities, checked against each selected repository origin.
@@ -27,11 +26,12 @@ struct Cli {
 }
 #[derive(clap::Subcommand)]
 enum Action {
-    /// Succinct guide index or a complete selected authority.
-    Help {
-        #[arg(long)]
-        section: Option<String>,
-    },
+    /// Complete specification authoring, evidence, and validation guide.
+    SpecAuth,
+    /// Complete optional roadmap authoring and task-blocker guide.
+    TaskAuth,
+    /// Ordered marker-aware audit procedure (does not inspect Git or mutate files).
+    Reconcile,
     /// Compact capabilities with covered/uncovered counts and coverage percent (never written to generated files).
     #[command(visible_alias = "list")]
     ListCapabilities,
@@ -64,21 +64,6 @@ enum Action {
 
 fn value(response: impl serde::Serialize) -> Value {
     serde_json::to_value(response).expect("Specification response is serializable")
-}
-
-fn help(section: Option<&str>) -> Value {
-    let error = |message: &str| json!({"issues":[{"path":"request","line":null,"rule":"help.query","message":message,"fix":"Use help without selectors for sections; select an exact section."}]});
-    let Some(section) = section else {
-        return json!({"version":"1","sections":["spec-auth","task-auth","reconcile"],"instructions":"Use help --section SECTION to read spec-auth before repository-changing work, task-auth for optional roadmap authoring, and reconcile for the ordered audit procedure. Each selection returns the complete guide. These are help sections, not standalone commands. Agents author semantic sources directly; setup writes only activation and validate repairs only generated surfaces. Independent review, production-boundary tests and successful validation remain separate gates. Use --help and <command> --help for commands."});
-    };
-    let mut guide = match section {
-        "spec-auth" => authority::spec_auth(),
-        "task-auth" => authority::task_auth(),
-        "reconcile" => authority::reconcile(),
-        _ => return error("Unknown help section"),
-    };
-    guide["section"] = json!(section);
-    guide
 }
 
 async fn root(
@@ -146,7 +131,9 @@ pub async fn run_cli() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let allowed = normalize_allowed_repos(cli.allow_repo).map_err(anyhow::Error::msg)?;
     let result = match cli.command {
-        Action::Help { section } => help(section.as_deref()),
+        Action::SpecAuth => authority::spec_auth(),
+        Action::TaskAuth => authority::task_auth(),
+        Action::Reconcile => authority::reconcile(),
         Action::CheckConfig => json!({"valid":true}),
         command => match root(cli.cwd.as_deref(), &allowed).await {
             Err(error) => match command {

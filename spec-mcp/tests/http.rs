@@ -129,7 +129,7 @@ async fn http_adapter_sessions_and_bind_rejections() {
             .peer()
             .call_tool(
                 CallToolRequestParams::new("spec_command")
-                    .with_arguments(json!({"args":["help"]}).as_object().unwrap().clone()),
+                    .with_arguments(json!({"args":["--help"]}).as_object().unwrap().clone()),
             )
             .await
             .unwrap();
