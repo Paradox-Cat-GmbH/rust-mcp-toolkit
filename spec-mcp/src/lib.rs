@@ -12,7 +12,7 @@ use std::path::Path;
 #[derive(Parser)]
 #[command(
     name = "spec-cli",
-    about = "Repository specifications. Start with --help; run spec-auth, task-auth, or reconcile for complete guides. Validate repairs generated surfaces; setup writes only the activation marker."
+    about = "Repository specifications. Start with --help; run spec-auth or task-auth for complete guides, and reconcile only when explicitly requested by the user. Validate repairs generated surfaces; setup writes only the activation marker."
 )]
 struct Cli {
     /// Startup authorization identities, checked against each selected repository origin.
@@ -30,7 +30,7 @@ enum Action {
     SpecAuth,
     /// Complete optional roadmap authoring and task-blocker guide.
     TaskAuth,
-    /// Ordered marker-aware audit procedure (does not inspect Git or mutate files).
+    /// On-demand marker-aware audit procedure, only when requested by the user (does not inspect Git or mutate files).
     Reconcile,
     /// Compact capabilities with covered/uncovered counts and coverage percent (never written to generated files).
     #[command(visible_alias = "list")]

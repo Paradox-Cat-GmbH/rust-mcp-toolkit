@@ -309,8 +309,12 @@ names, types, scoped data, authorization and filesystem effects remain unchanged
 
 ### Requirement: SPEC-006 Marker-aware reconciliation instruction
 
-The direct `reconcile` command SHALL return the versioned canonical procedure for the agent
-to execute with normal repository/Git/discovery/editing/validation tools; it
+The direct `reconcile` command SHALL return the versioned canonical on-demand audit
+procedure, run ONLY when explicitly requested by the user to reconcile implied spec
+changes or test coverage linkages since the last reconciliation. During normal code
+authoring agents SHALL update affected specs and test coverage linkages directly and
+run `validate` without running `reconcile`. The procedure is for the agent to execute
+with normal repository/Git/discovery/editing/validation tools; it
 SHALL NOT claim to have executed an audit or mutate sources/markers. The procedure
 SHALL read `specs/.reconcile-marker`, expecting that marker commits may be
 squash-merged so the recorded full SHA may no longer exist in Git history: when
@@ -343,7 +347,7 @@ range/HEAD, working-tree scope, both passes, repairs and validation result.
 
 #### Scenario: (SPEC-006-a) Reconcile uses the last marker
 - **WHEN** an agent calls reconcile
-- **THEN** its instruction requires auditing from the recorded marker SHA when reachable or from the commit that last added/updated `specs/.reconcile-marker` after a squash merge, falling back to `main` or `master` merge-base when absent/malformed, through HEAD plus staged, unstaged and untracked changes rather than silently substituting an unrelated base
+- **THEN** its instruction says to run the audit only when explicitly requested by the user to reconcile implied spec changes or test coverage linkages since the last reconciliation, not during normal authoring, and requires auditing from the recorded marker SHA when reachable or from the commit that last added/updated `specs/.reconcile-marker` after a squash merge, falling back to `main` or `master` merge-base when absent/malformed, through HEAD plus staged, unstaged and untracked changes rather than silently substituting an unrelated base
 - **Implementation:** [`reconcile`](../../spec-mcp/src/authority.rs)
 - **Tests:** [`workflow_authorities_and_inventory`](../../spec-mcp/tests/e2e_stdio.rs)
 
@@ -481,8 +485,12 @@ The direct `spec-auth`, `task-auth` and `reconcile` commands SHALL return versio
 semantic engines or authoring APIs. Agents SHALL author specification/evidence
 and optional persistent task sources directly using normal editing tools.
 `spec_auth` SHALL explain observable-behavior contracts, canonical schema and
-evidence, authored/generated surfaces, progressive discovery, bootstrap,
-review/spec-update/reconcile/validation sequencing and diagnostics. It SHALL
+evidence, authored/generated surfaces, progressive discovery, bootstrap, review
+and validation diagnostics. `spec-auth` and `task-auth` SHALL direct agents to
+update affected specs, evidence and optional roadmap state directly during normal
+authoring, obtain independent review or document the review gate, and run
+`validate` without running `reconcile`; they SHALL reserve `reconcile` for an
+on-demand audit explicitly requested by the user. `spec-auth` SHALL
 state that generated files never contain covered counts or coverage and that,
 when coverage changed, agents report the `validate` totals and affected
 `list_capabilities` counts and coverage in the pull request description. The
@@ -520,7 +528,7 @@ over a target repository.
 
 #### Scenario: (SPEC-009-a) Authorities and tool selection are discoverable
 - **WHEN** an agent starts with the activation marker and MCP tool inventory
-- **THEN** one lean args-only adapter routes through standard native help to direct `spec-auth`, `task-auth` and `reconcile` commands returning versioned complete instructions without mutation or installed skills, workflow authority requires successful validation and reporting changed coverage in the pull request rather than generated files, and task-auth distinguishes independently deliverable pull-request tasks from in-pull-request Definition-of-Done, implementation, testing, review, verification and acceptance-checklist steps that belong in execution plans or completion criteria rather than separate persisted roadmap tasks
+- **THEN** one lean args-only adapter routes through standard native help to direct `spec-auth`, `task-auth` and `reconcile` commands returning versioned complete instructions without mutation or installed skills; normal authoring updates affected specs, evidence and optional roadmap state directly, includes review, and runs `validate` without running `reconcile`, which is an on-demand audit only when explicitly requested by the user; workflow authority requires reporting changed coverage in the pull request rather than generated files; and task-auth distinguishes independently deliverable pull-request tasks from in-pull-request Definition-of-Done, implementation, testing, review, verification and acceptance-checklist steps that belong in execution plans or completion criteria rather than separate persisted roadmap tasks
 - **Implementation:** [Command adapter](../../spec-mcp/src/main.rs), [`authority`](../../spec-mcp/src/authority.rs)
 - **Tests:** [`workflow_authorities_and_inventory`](../../spec-mcp/tests/e2e_stdio.rs)
 
