@@ -179,9 +179,10 @@ async fn literal_arguments_cwd_and_results_over_stdio() {
     );
     assert!(result.contains("argc=1\narg=<fail>"), "{result}");
     assert!(result.contains("stderr:\nfixture stderr"), "{result}");
-    let missing = temp.path().join("missing");
-    let result = client.call(json!({"args":[],"cwd":missing})).await;
-    assert!(result.contains("Invalid cwd"), "{result}");
+    for invalid in [temp.path().join("missing"), executable] {
+        let result = client.call(json!({"args":[],"cwd":invalid})).await;
+        assert!(result.contains("Invalid cwd"), "{result}");
+    }
     client.close().await;
 }
 

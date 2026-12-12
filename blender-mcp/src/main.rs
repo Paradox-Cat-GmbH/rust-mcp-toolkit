@@ -51,6 +51,12 @@ impl BlenderServer {
     ) -> String {
         let _timer = CallTimer::new(PREFIX, "blender_command");
         let validated_cwd = match canonicalize_cwd(cwd.as_deref()) {
+            Ok(Some(path)) if !path.is_dir() => {
+                return serialize_bounded(CmdResult::err(format!(
+                    "Invalid cwd {}: not a directory",
+                    path.display()
+                )));
+            }
             Ok(cwd) => cwd,
             Err(error) => return serialize_bounded(CmdResult::err(error)),
         };
