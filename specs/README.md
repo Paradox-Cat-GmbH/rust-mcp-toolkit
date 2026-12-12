@@ -11,6 +11,7 @@ The authoritative specification of every capability is linked from the dashboard
 | Capability | Purpose summary | Requirements | Scenarios |
 | --- | --- | ---: | ---: |
 | [android-mcp](android-mcp/spec.md) | The Android capability provides a native CLI and thin MCP adapter for installed Android device and profiling tools. | 3 | 9 |
+| [blender](blender/spec.md) | The `blender` capability exposes the installed Blender CLI through an MCP server. | 1 | 5 |
 | [cargo](cargo/spec.md) | The `cargo` capability is the `cargo-mcp` MCP server that wraps the `cargo` CLI for AI assistant use. | 2 | 15 |
 | [cmd](cmd/spec.md) | Shared subprocess execution, complete response serialization, bounded internal protocol capture, request-directory resolution, deadlines, progress and HTTP transport for the command and REST MCP servers. | 16 | 49 |
 | [confluence](confluence/spec.md) | The `confluence` capability provides allowlisted read-only Confluence Data Center REST access and offline progressive endpoint documentation through a native CLI and one thin MCP command adapter. | 5 | 13 |
