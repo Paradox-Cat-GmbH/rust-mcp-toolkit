@@ -35,6 +35,7 @@ const RELEASE_BINARIES: &[&str] = &[
     "herdr-mcp",
     "android-cli",
     "android-mcp",
+    "blender-mcp",
 ];
 const README_CONTENT: &[u8] = b"# Release fixture README\nPublic documentation fixture.\n";
 const LICENSE_CONTENT: &[u8] = b"Synthetic release license fixture.\n";

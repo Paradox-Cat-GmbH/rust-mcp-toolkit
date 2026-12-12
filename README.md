@@ -41,6 +41,7 @@ discovery; capability specs are the behavioral contracts.
 | `cargo-mcp` | Bounded Cargo build, check, and test commands | [cargo](specs/cargo/spec.md) | [README](cargo-mcp/README.md) |
 | `gradlew-mcp` | Project-local Gradle wrapper with default restrictions and a narrow task blocklist | [gradlew](specs/gradlew/spec.md) | [README](gradlew-mcp/README.md) |
 | `android-mcp` | Literal Android tooling and profiler entrypoint forwarding | [android-mcp](specs/android-mcp/spec.md) | [README](android-mcp/README.md) |
+| `blender-mcp` | Unrestricted literal Blender CLI forwarding | [blender](specs/blender/spec.md) | [README](blender-mcp/README.md) |
 | `rm-mcp` | Filesystem removal with two-phase approval | [rm-mcp](specs/rm-mcp/spec.md) | [README](rm-mcp/README.md) |
 | `ffmpeg-mcp` | FFmpeg conversion with startup-root path validation and fixed arguments | [ffmpeg](specs/ffmpeg/spec.md) | [README](ffmpeg-mcp/README.md) |
 | `spec-mcp` | Specification discovery, task selection, and validation | [spec-mcp](specs/spec-mcp/spec.md) | [README](spec-mcp/README.md) |
@@ -60,7 +61,7 @@ cargo build --release --workspace
 ```
 
 Build outputs go to `target/release/` (`.exe` on Windows). Release archives
-contain 24 workspace executables plus the root `README.md` and `LICENSE`, not
+contain 25 workspace executables plus the root `README.md` and `LICENSE`, not
 crate READMEs or specifications. Choose a matching OS/architecture archive;
 OpenCode itself is separate.
 
@@ -88,6 +89,7 @@ available on the server process's inherited `PATH`:
 | `ffmpeg-mcp` | `ffmpeg` on `PATH`; `ffprobe` is not required. |
 | `gradlew-mcp` | An executable project-local `gradlew` wrapper and that project's JVM/build requirements. No global Gradle install is needed. |
 | `android-mcp` | Installed `adb`, Python and Android profiler scripts and the skills `trace_processor` wrapper as needed; run `android-cli performance-setup` for checks and setup links. |
+| `blender-mcp` | Installed `blender` on the server process's `PATH`. |
 | `herdr-mcp` | The native `herdr` CLI; for `pane opencode`, the target pane's shell must separately resolve `opencode`. |
 | `opencode-mcp` | The native `opencode` CLI for session reads. |
 
@@ -105,7 +107,7 @@ See OpenCode's [configuration](https://opencode.ai/docs/config/) and
 configuration from `~/.config/opencode/opencode.json` or
 `~/.config/opencode/opencode.jsonc`, and project configuration from
 `opencode.json`/`opencode.jsonc` or `.opencode/opencode.json`/
-`.opencode/opencode.jsonc`. The example at the end configures all 16
+`.opencode/opencode.jsonc`. The example at the end configures all 17
 servers; remove entries you do not use. Bare command names resolve on the
 inherited `PATH`, and local MCP processes use stdio by default.
 
@@ -143,7 +145,7 @@ License; see [LICENSE](LICENSE).
 
 ## OpenCode V2 example
 
-This JSONC example configures all 16 executable servers as local stdio
+This JSONC example configures all 17 executable servers as local stdio
 processes. Every entry starts when loaded; remove servers you have not installed
 or do not intend to use. Optional flags are comments only; add flags and values
 as separate `command` array items. `cwd` sets the OpenCode child-process
@@ -265,6 +267,11 @@ unused optional credential mappings.
         "type": "local",
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT (loopback only).
         "command": ["android-mcp"],
+        "codemode": false
+      },
+      "blender-mcp": {
+        "type": "local",
+        "command": ["blender-mcp"],
         "codemode": false
       },
       "rm-mcp": {
