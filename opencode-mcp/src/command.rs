@@ -19,6 +19,27 @@ struct CommandRequest {
     cwd: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionListRequest {
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    max_count: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionExportRequest {
+    id: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    sanitize: Option<bool>,
+}
+
 pub(super) enum CommandResponse {
     Help(&'static str),
     Executed(cmd_mcp::CmdResult),
@@ -59,9 +80,111 @@ impl OpenCodeCommands {
         })
     }
 
+    pub(super) fn codemode_tool_definitions() -> Vec<Value> {
+        vec![
+            json!({
+                "name": "opencode_session_list",
+                "description": "List native OpenCode sessions (read-only). Pass the exact worktree directory returned by herdr-mcp as cwd when inspecting a worker.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cwd": {
+                            "type": "string",
+                            "maxLength": MAX_ARGUMENT_BYTES,
+                            "description": "Exact worktree directory returned by herdr-mcp; canonicalized and used for child current_dir and PWD."
+                        },
+                        "format": {
+                            "type": "string",
+                            "enum": ["json"],
+                            "description": "Optional output format (only \"json\" is supported)."
+                        },
+                        "max_count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional positive maximum number of sessions to list."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "opencode_session_export",
+                "description": "Export a full native OpenCode session by ID (read-only). Returns the native full export within the bounded command response.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "string",
+                            "maxLength": MAX_ARGUMENT_BYTES,
+                            "description": "Nonempty, non-option native OpenCode session ID."
+                        },
+                        "cwd": {
+                            "type": "string",
+                            "maxLength": MAX_ARGUMENT_BYTES,
+                            "description": "Exact worktree directory returned by herdr-mcp; canonicalized and used for child current_dir and PWD."
+                        },
+                        "sanitize": {
+                            "type": "boolean",
+                            "description": "Pass --sanitize to the native export command when true."
+                        }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            }),
+        ]
+    }
+
+    pub(super) async fn call_codemode(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<CommandResponse, String> {
+        let (args, cwd) = match tool_name {
+            "opencode_session_list" => {
+                let request: SessionListRequest = serde_json::from_value(arguments)
+                    .map_err(|error| format!("Invalid tool arguments: {error}"))?;
+                let mut args = vec!["session".to_owned(), "list".to_owned()];
+                if let Some(format) = request.format {
+                    args.push("--format".to_owned());
+                    args.push(format);
+                }
+                if let Some(max_count) = request.max_count {
+                    args.push("--max-count".to_owned());
+                    args.push(max_count.to_string());
+                }
+                (args, request.cwd)
+            }
+            "opencode_session_export" => {
+                let request: SessionExportRequest = serde_json::from_value(arguments)
+                    .map_err(|error| format!("Invalid tool arguments: {error}"))?;
+                let mut args = vec!["session".to_owned(), "export".to_owned(), request.id];
+                if request.sanitize.unwrap_or(false) {
+                    args.push("--sanitize".to_owned());
+                }
+                (args, request.cwd)
+            }
+            _ => return Err(format!("Unknown OpenCode tool {tool_name}")),
+        };
+        let mut payload = serde_json::Map::new();
+        payload.insert("args".into(), json!(args));
+        if let Some(cwd) = cwd {
+            payload.insert("cwd".into(), Value::String(cwd));
+        }
+        self.call_with_help(Value::Object(payload), false).await
+    }
+
     pub(super) async fn call(&self, arguments: Value) -> Result<CommandResponse, String> {
+        self.call_with_help(arguments, true).await
+    }
+
+    async fn call_with_help(
+        &self,
+        arguments: Value,
+        allow_help: bool,
+    ) -> Result<CommandResponse, String> {
         let request = decode_request(arguments)?;
-        if let Some(help) = help_page(&request.args) {
+        if allow_help && let Some(help) = help_page(&request.args) {
             return Ok(CommandResponse::Help(help));
         }
         validate_read_command(&request.args)?;

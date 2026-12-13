@@ -11,6 +11,7 @@ UI or service lifecycle.
 | `--write` | `false` | Permit only the documented mutating worktree and pane commands; it does not enable arbitrary Herdr operations. |
 | `--session NAME` | `None` | Prefix native calls with this pinned session; value must be nonempty, non-option-like, control-free, and at most 256 bytes. If omitted, inherited `HERDR_SESSION` and `HERDR_SOCKET_PATH` remain in effect and cannot be changed per tool call. |
 | `--timeout-seconds SECONDS` | `300` seconds | Maximum wall-clock time per native command; accepts `1` through `1800`. |
+| `--tool-mode <direct\|codemode>` | `direct` | `direct` exposes `herdr_command`; `codemode` exposes typed per-operation tools (3 read-only tools, plus 6 mutation tools when `--write` is enabled) returning bounded JSON `CmdResult`. |
 | `--bind [HOST:PORT]` | Not supplied: stdio; bare `--bind`: `127.0.0.1:8080` | Optional Streamable HTTP at `/mcp`; numeric socket addresses only, including non-loopback and wildcard binds in read-only and `--write` modes. HTTP has no authentication or TLS. |
 
 The host MCP server process must resolve the native `herdr` CLI on its `PATH`.
@@ -24,7 +25,8 @@ trust guarantee: the target host pane's `PATH` executable must be trusted.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `herdr_command` (`args: string[]`) | The only tool; root and supported nested help are offline. Accepts only the native actions below as literal arguments; other command families, force removal, raw pane input, and `agent start` are rejected. Supported native calls use literal argv, not a local shell; `pane opencode` submits only its fixed quoted command. The schema has no fields beyond `args`; command-specific `--cwd` appears only where listed, and calls cannot override the executable, environment, startup session, bind, write gate, or timeout. Results preserve native status/streams within the [shared bounded command-output contract](../cmd-mcp/README.md#complete-tool-output). |
+| MCP direct | `herdr_command` (`args: string[]`) | The only tool in direct mode; root and supported nested help are offline. Accepts only the native actions below as literal arguments; other command families, force removal, raw pane input, and `agent start` are rejected. Supported native calls use literal argv, not a local shell; `pane opencode` submits only its fixed quoted command. The schema has no fields beyond `args`; command-specific `--cwd` appears only where listed, and calls cannot override the executable, environment, startup session, bind, write gate, or timeout. Results preserve native status/streams within the [shared bounded command-output contract](../cmd-mcp/README.md#complete-tool-output). |
+| MCP codemode | Read-only: `herdr_workspace_list`, `herdr_worktree_list`, `herdr_pane_list`; `--write`-gated: `herdr_worktree_create`, `herdr_worktree_open`, `herdr_worktree_remove`, `herdr_pane_split`, `herdr_pane_close`, `herdr_pane_opencode` | Typed per-operation tools returning bounded JSON `CmdResult`; `focus` is an optional boolean (`true` passes `--focus`, `false` passes `--no-focus`), `direction` is `"right"` or `"down"`, and `ratio` is a number. `herdr_command` and unauthorized write tools are rejected as unknown tools in codemode. |
 | Native Herdr CLI | `workspace list` | Read-only workspace listing. |
 | Native Herdr CLI | `worktree list` | Read-only; requires exactly one explicit `--workspace ID` or absolute host `--cwd PATH`. |
 | Native Herdr CLI | `worktree create` | Mutating; requires exactly one explicit `--workspace ID` or absolute host `--cwd PATH`, plus `--branch` unless an absolute literal `--path` override is supplied. Optional `--base REF`, `--label LABEL`, and one of `--focus` / `--no-focus` are also accepted. Without `--path`, it reads main-repository root/name with native `worktree list` and creates at `<parent(repo_root)>/.worktrees/<repo_name>/<branch-slug>`; the slug preserves alphanumerics, `_`, and `-`, mapping other characters to `-`. Query or metadata failure prevents creation; the wrapper does not run Git or create directories. Creation opens the root pane and returns its path/IDs, which must be visible to the OpenCode server. Requires startup `--write`. |
@@ -47,14 +49,17 @@ or change the numeric bind/write policy.
 
 ### Direct Docker-to-host MCP connection
 
-Start the server on the host:
+Start the server on the host (add `--tool-mode codemode` for typed per-operation
+tools, or omit it for direct mode):
 
 ```sh
-herdr-mcp --bind 0.0.0.0:8080
+herdr-mcp --bind 0.0.0.0:8080 --tool-mode codemode
 ```
 
 Configure an OpenCode V2 client running in a container to connect directly to
-the host's `/mcp` endpoint (adapt the schema for other harnesses):
+the host's `/mcp` endpoint (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` on the host and set `"codemode": false`; adapt the schema
+for other harnesses):
 
 ```json
 {
@@ -64,7 +69,7 @@ the host's `/mcp` endpoint (adapt the schema for other harnesses):
       "herdr": {
         "type": "remote",
         "url": "http://host.docker.internal:8080/mcp",
-        "codemode": false
+        "codemode": true
       }
     }
   }

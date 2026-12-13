@@ -28,10 +28,10 @@ omits `--path`.
 
 ### Requirement: HERDR-001 Fixed native command boundary
 
-The server SHALL expose exactly one `herdr_command` MCP tool whose only required input is `args: string[]`. The tool and `args`-property descriptions SHALL advertise only `workspace list`, `worktree list/create/open/remove`, `pane list/split/close`, and `pane opencode`, and summarize their explicit targeting and startup write constraints. Root and supported subcommand help SHALL be static and available without the native Herdr executable. Every non-help request SHALL directly invoke only the installed `herdr` executable with a literal argument array, never a shell or caller-selected executable, environment, working directory, socket, remote or global native mode. The constrained `pane opencode` operation MAY delegate its fixed, quoted command to the existing pane shell through native `herdr pane run` as specified by HERDR-004; it SHALL NOT expose raw shell input. The server SHALL return the bounded command result with native exit status, stdout and stderr: plain text in direct mode and JSON in codemode as specified by CMD-017. Native failures SHALL be marked as MCP tool errors without retries.
+In direct mode the server SHALL expose exactly one `herdr_command` MCP tool whose only required input is `args: string[]`, and its tool and `args`-property descriptions SHALL advertise only `workspace list`, `worktree list/create/open/remove`, `pane list/split/close`, and `pane opencode`, and summarize their explicit targeting and startup write constraints. In codemode the server SHALL expose typed per-operation MCP tools (`herdr_workspace_list`, `herdr_worktree_list`, and `herdr_pane_list`, plus `herdr_worktree_create`, `herdr_worktree_open`, `herdr_worktree_remove`, `herdr_pane_split`, `herdr_pane_close`, and `herdr_pane_opencode` only when started with `--write`) and reject `herdr_command` and unauthorized write tools as unknown tools. Root and supported subcommand help SHALL be static and available without the native Herdr executable. Every non-help request SHALL directly invoke only the installed `herdr` executable with a literal argument array, never a shell or caller-selected executable, environment, working directory, socket, remote or global native mode. The constrained `pane opencode` operation MAY delegate its fixed, quoted command to the existing pane shell through native `herdr pane run` as specified by HERDR-004; it SHALL NOT expose raw shell input. The server SHALL return the bounded command result with native exit status, stdout and stderr: plain text in direct mode and JSON in codemode as specified by CMD-017. Native failures SHALL be marked as MCP tool errors without retries.
 
 #### Scenario: (HERDR-001-a) Offline command discovery
-- **WHEN** a client lists tools and requests root or supported subcommand help while native Herdr is unavailable
+- **WHEN** a client lists tools and requests root or supported subcommand help in direct mode while native Herdr is unavailable
 - **THEN** it sees only the args-array `herdr_command` tool, its descriptions and static help identify only the supported operation families and summarize their target/write boundaries, and no native process is invoked
 - **Implementation:** [MCP adapter](../../herdr-mcp/src/server.rs), [static CLI help](../../herdr-mcp/src/cli.rs)
 - **Tests:** [Production stdio smoke](../../herdr-mcp/tests/e2e.rs)
@@ -83,7 +83,7 @@ call. `--timeout-seconds` SHALL default to the shared 300-second command timeout
 and accept only 1 through 1800 seconds.
 
 #### Scenario: (HERDR-003-a) Stdio is the default transport
-- **WHEN** a client starts `herdr-mcp` without `--bind`
+- **WHEN** a client starts `herdr-mcp` in default direct mode without `--bind`
 - **THEN** the server exposes the single Herdr command tool over the child's stdio streams
 - **Implementation:** [Transport startup](../../herdr-mcp/src/main.rs)
 - **Tests:** [`startup_timeout_defaults_and_bounds_are_validated`](../../herdr-mcp/tests/e2e.rs), [`stdio_discovery_and_allowlisted_commands`](../../herdr-mcp/tests/e2e.rs)
@@ -95,13 +95,13 @@ and accept only 1 through 1800 seconds.
 - **Tests:** [Bind-policy smoke](../../herdr-mcp/tests/e2e.rs)
 
 #### Scenario: (HERDR-003-c) Loopback HTTP serves MCP requests
-- **WHEN** a client connects to `/mcp` on a server started with an explicit numeric loopback bind
+- **WHEN** a client connects to `/mcp` on a direct-mode server started with an explicit numeric loopback bind
 - **THEN** it completes MCP initialization, discovers the single command tool, and receives a successful result from an allowlisted read-only command
 - **Implementation:** [HTTP server startup](../../herdr-mcp/src/transport.rs)
 - **Tests:** [Production stdio and HTTP smoke](../../herdr-mcp/tests/e2e.rs)
 
 #### Scenario: (HERDR-003-d) Explicit numeric non-loopback HTTP binds serve MCP requests in either write mode
-- **WHEN** the server starts with a numeric non-loopback bind such as `0.0.0.0:8080`, with or without `--write`, and a client connects to `/mcp`
+- **WHEN** the server starts in direct mode with a numeric non-loopback bind such as `0.0.0.0:8080`, with or without `--write`, and a client connects to `/mcp`
 - **THEN** it completes MCP initialization, discovers the single command tool, and receives a successful result from an allowlisted read-only command; `--write` continues to control mutations
 - **Implementation:** [HTTP server startup and numeric socket-address validation](../../herdr-mcp/src/transport.rs)
 - **Tests:** [Production wildcard HTTP smoke](../../herdr-mcp/tests/e2e.rs)

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod codemode;
 mod native;
 mod server;
 mod transport;

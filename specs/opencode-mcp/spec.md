@@ -27,7 +27,7 @@ contain sensitive conversation and workspace data, so clients must be trusted.
 
 ### Requirement: DISPATCH-001 Controller-driven MCP boundary
 
-The product SHALL provide one `opencode-mcp` stdio server with exactly one `opencode_command` tool. The tool SHALL require `args: string[]`, MAY accept `cwd: string`, and SHALL reject unknown fields. The server SHALL not launch native work during startup, MCP initialization, tool listing, or offline wrapper help. Tool calls SHALL use the bounded native command grammar defined in DISPATCH-011; the product SHALL not expose a separate `opencode-cli` binary or custom event/extension surface.
+The product SHALL provide one `opencode-mcp` stdio server. In direct mode it SHALL expose exactly one `opencode_command` tool requiring `args: string[]`, optionally accepting `cwd: string`, and rejecting unknown fields. In codemode it SHALL expose typed read-only session tools (`opencode_session_list` and `opencode_session_export`) with closed object schemas and reject `opencode_command` as an unknown tool, returning bounded JSON `CmdResult` responses as governed by CMD-017. The server SHALL not launch native work during startup, MCP initialization, tool listing, or offline wrapper help. Tool calls SHALL use the bounded native command grammar defined in DISPATCH-011; the product SHALL not expose a separate `opencode-cli` binary or custom event/extension surface.
 
 #### Scenario: (DISPATCH-001-a) Server start does not launch work
 - **WHEN** the MCP server starts while OpenCode is installed or sessions/work are available
@@ -35,8 +35,8 @@ The product SHALL provide one `opencode-mcp` stdio server with exactly one `open
 - **Implementation:** [MCP adapter](../../opencode-mcp/src/mcp.rs), [native command wrapper](../../opencode-mcp/src/command.rs)
 - **Tests:** [`session_reads_forward_native_argv_and_full_export`](../../opencode-mcp/tests/e2e.rs)
 
-#### Scenario: (DISPATCH-001-c) MCP publishes one native command tool
-- **WHEN** a caller initializes the server, lists tools, or requests supported wrapper help
+#### Scenario: (DISPATCH-001-c) MCP publishes one native command tool in direct mode
+- **WHEN** a caller initializes the server in direct mode, lists tools, or requests supported wrapper help
 - **THEN** MCP advertises only `opencode_command` with required `args`, optional `cwd`, and no unknown fields; root and allowed nested help return offline and describe only supported commands
 - **Implementation:** [tool schema and command help](../../opencode-mcp/src/command.rs), [MCP adapter](../../opencode-mcp/src/mcp.rs)
 - **Tests:** [`startup_help_and_tool_schema_are_offline`](../../opencode-mcp/tests/e2e.rs)
