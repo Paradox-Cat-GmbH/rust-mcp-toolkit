@@ -119,7 +119,7 @@ The server SHALL support default MCP stdio and loopback-only unauthenticated Str
 
 ### Requirement: CONF-005 CLI frontends
 
-The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with path and query parameters, not `confluence_command`, `confluence_catalog` or `confluence_get`; their JSON results and authorization follow CMD-017. Original CA material SHALL be snapshotted for the server lifetime.
+The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with typed path and query parameter schemas (bounded integers for `id`, `start`, `limit`, and `version`, required `cql` on search, and concise parameter descriptions including allowed `expand` values), not `confluence_command`, `confluence_catalog` or `confluence_get`; their JSON results and authorization follow CMD-017. Original CA material SHALL be snapshotted for the server lifetime.
 
 #### Scenario: (CONF-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

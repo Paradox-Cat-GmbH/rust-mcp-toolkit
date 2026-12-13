@@ -14,8 +14,9 @@ cargo build --release --package confluence-rest-mcp
 Bearer authentication uses `CONFLUENCE_API_TOKEN`. Never put the token into a
 tool argument or committed configuration.
 
-OpenCode V2 local-server configuration (the OpenCode process must inherit the
-token environment; adapt this schema for other harnesses):
+OpenCode V2 local-server configuration (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` and set `"codemode": false`; the OpenCode process must
+inherit the token environment; adapt this schema for other harnesses):
 
 ```json
 {
@@ -26,10 +27,12 @@ token environment; adapt this schema for other harnesses):
         "type": "local",
         "command": [
           "/absolute/path/to/confluence-rest-mcp",
+          "--tool-mode",
+          "codemode",
           "--confluence-site",
           "https://confluence.example.org"
         ],
-        "codemode": false
+        "codemode": true
       }
     }
   }

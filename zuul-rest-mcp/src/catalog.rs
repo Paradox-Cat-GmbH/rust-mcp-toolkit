@@ -131,6 +131,83 @@ const ENDPOINTS: &[Endpoint] = &[
     },
 ];
 
+fn path_param(name: String) -> cmd_mcp::RestEndpointParam {
+    let description = match name.as_str() {
+        "tenant" => "Zuul tenant name",
+        "project" => "Project name (may include slash-separated namespaces)",
+        "job" => "Zuul job name",
+        "uuid" => "Build or buildset UUID",
+        _ => "Path parameter",
+    };
+    cmd_mcp::RestEndpointParam::string(name, true, description)
+}
+
+fn query_param(name: &str) -> cmd_mcp::RestEndpointParam {
+    match name {
+        "limit" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Maximum results to return (1..=200)",
+            Some(1),
+            Some(200),
+            None,
+        ),
+        "skip" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Number of results to skip (0..=4294967295)",
+            Some(0),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        "idx_min" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Minimum index bound (0..=4294967295)",
+            Some(0),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        "idx_max" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Maximum index bound (0..=4294967295)",
+            Some(0),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        "complete" => {
+            cmd_mcp::RestEndpointParam::boolean(name, false, "Filter by completion status", None)
+        }
+        "final" => {
+            cmd_mcp::RestEndpointParam::boolean(name, false, "Filter by final build status", None)
+        }
+        "held" => {
+            cmd_mcp::RestEndpointParam::boolean(name, false, "Filter by autohold status", None)
+        }
+        "voting" => {
+            cmd_mcp::RestEndpointParam::boolean(name, false, "Filter by job voting status", None)
+        }
+        "project" => cmd_mcp::RestEndpointParam::string(name, false, "Project name filter"),
+        "pipeline" => cmd_mcp::RestEndpointParam::string(name, false, "Pipeline name filter"),
+        "change" => cmd_mcp::RestEndpointParam::string(name, false, "Change identifier filter"),
+        "branch" => cmd_mcp::RestEndpointParam::string(name, false, "Git branch name filter"),
+        "patchset" => cmd_mcp::RestEndpointParam::string(name, false, "Patchset identifier filter"),
+        "ref" => cmd_mcp::RestEndpointParam::string(name, false, "Git ref filter"),
+        "newrev" => cmd_mcp::RestEndpointParam::string(name, false, "Target Git revision filter"),
+        "uuid" => cmd_mcp::RestEndpointParam::string(name, false, "Build or buildset UUID filter"),
+        "result" => {
+            cmd_mcp::RestEndpointParam::string(name, false, "Result status filter (e.g. SUCCESS)")
+        }
+        "exclude_result" => {
+            cmd_mcp::RestEndpointParam::string(name, false, "Result status to exclude")
+        }
+        "job_name" => cmd_mcp::RestEndpointParam::string(name, false, "Zuul job name filter"),
+        "nodeset" => cmd_mcp::RestEndpointParam::string(name, false, "Nodeset name filter"),
+        _ => cmd_mcp::RestEndpointParam::string(name, false, "Query parameter"),
+    }
+}
+
 pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     let specs = ENDPOINTS
         .iter()
@@ -140,22 +217,12 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
             description: endpoint.summary.to_string(),
             path_params: cmd_mcp::extract_path_params(endpoint.path)
                 .into_iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name,
-                    description: None,
-                    required: true,
-                    schema: None,
-                })
+                .map(path_param)
                 .collect(),
             query_params: endpoint
                 .query
                 .iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name: (*name).to_string(),
-                    description: None,
-                    required: false,
-                    schema: None,
-                })
+                .map(|name| query_param(name))
                 .collect(),
             strip_prefixes: &["/api/"],
         })

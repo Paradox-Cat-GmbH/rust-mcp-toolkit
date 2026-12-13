@@ -94,6 +94,84 @@ const ENDPOINTS: &[Endpoint] = &[
     },
 ];
 
+fn path_param(name: String) -> cmd_mcp::RestEndpointParam {
+    match name.as_str() {
+        "id" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            true,
+            "Positive numeric Confluence content ID",
+            Some(1),
+            None,
+            None,
+        ),
+        "spaceKey" => cmd_mcp::RestEndpointParam::string(name, true, "Confluence space key"),
+        _ => cmd_mcp::RestEndpointParam::string(name, true, "Path parameter"),
+    }
+}
+
+fn query_param(endpoint: &Endpoint, name: &str) -> cmd_mcp::RestEndpointParam {
+    match name {
+        "start" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Zero-based start offset (0..=4294967295)",
+            Some(0),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        "limit" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Maximum results per page (1..=200)",
+            Some(1),
+            Some(200),
+            None,
+        ),
+        "version" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Positive historical content version number",
+            Some(1),
+            None,
+            None,
+        ),
+        "cql" => cmd_mcp::RestEndpointParam::string(
+            name,
+            endpoint.category == "search",
+            "Nonempty Confluence Query Language (CQL) expression",
+        ),
+        "expand" => cmd_mcp::RestEndpointParam::string(
+            name,
+            false,
+            format!(
+                "Comma-separated expansions (allowed: {})",
+                endpoint.expand.join(", ")
+            ),
+        ),
+        "spaceKey" => cmd_mcp::RestEndpointParam::string(name, false, "Confluence space key"),
+        "title" => cmd_mcp::RestEndpointParam::string(name, false, "Exact page or content title"),
+        "type" => cmd_mcp::RestEndpointParam::string(
+            name,
+            false,
+            if endpoint.category == "spaces" {
+                "Space type filter (e.g. global, personal)"
+            } else {
+                "Content type filter (e.g. page, blogpost)"
+            },
+        ),
+        "status" => cmd_mcp::RestEndpointParam::string(
+            name,
+            false,
+            "Status filter (e.g. current, archived)",
+        ),
+        "filename" => cmd_mcp::RestEndpointParam::string(name, false, "Attachment filename filter"),
+        "mediaType" => {
+            cmd_mcp::RestEndpointParam::string(name, false, "Attachment MIME media type filter")
+        }
+        _ => cmd_mcp::RestEndpointParam::string(name, false, "Query parameter"),
+    }
+}
+
 pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     let specs = ENDPOINTS
         .iter()
@@ -103,22 +181,12 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
             description: endpoint.summary.to_string(),
             path_params: cmd_mcp::extract_path_params(endpoint.path)
                 .into_iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name,
-                    description: None,
-                    required: true,
-                    schema: None,
-                })
+                .map(path_param)
                 .collect(),
             query_params: endpoint
                 .query
                 .iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name: (*name).to_string(),
-                    description: None,
-                    required: false,
-                    schema: None,
-                })
+                .map(|name| query_param(endpoint, name))
                 .collect(),
             strip_prefixes: &["/rest/api/"],
         })

@@ -14,6 +14,83 @@ pub struct RestEndpointParam {
     pub schema: Option<Map<String, Value>>,
 }
 
+impl RestEndpointParam {
+    pub fn string(name: impl Into<String>, required: bool, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: Some(description.into()),
+            required,
+            schema: None,
+        }
+    }
+
+    pub fn string_enum(
+        name: impl Into<String>,
+        required: bool,
+        description: impl Into<String>,
+        values: &[&str],
+    ) -> Self {
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("string"));
+        schema.insert(
+            "enum".into(),
+            Value::Array(values.iter().map(|v| Value::String((*v).into())).collect()),
+        );
+        Self {
+            name: name.into(),
+            description: Some(description.into()),
+            required,
+            schema: Some(schema),
+        }
+    }
+
+    pub fn integer(
+        name: impl Into<String>,
+        required: bool,
+        description: impl Into<String>,
+        minimum: Option<i64>,
+        maximum: Option<i64>,
+        default: Option<i64>,
+    ) -> Self {
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("integer"));
+        if let Some(min) = minimum {
+            schema.insert("minimum".into(), json!(min));
+        }
+        if let Some(max) = maximum {
+            schema.insert("maximum".into(), json!(max));
+        }
+        if let Some(default) = default {
+            schema.insert("default".into(), json!(default));
+        }
+        Self {
+            name: name.into(),
+            description: Some(description.into()),
+            required,
+            schema: Some(schema),
+        }
+    }
+
+    pub fn boolean(
+        name: impl Into<String>,
+        required: bool,
+        description: impl Into<String>,
+        default: Option<bool>,
+    ) -> Self {
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("boolean"));
+        if let Some(default) = default {
+            schema.insert("default".into(), json!(default));
+        }
+        Self {
+            name: name.into(),
+            description: Some(description.into()),
+            required,
+            schema: Some(schema),
+        }
+    }
+}
+
 /// The metadata needed to expose a REST GET endpoint as a tool.
 #[derive(Clone, Debug)]
 pub struct RestEndpointToolSpec {
@@ -25,12 +102,21 @@ pub struct RestEndpointToolSpec {
     pub strip_prefixes: &'static [&'static str],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParameterKind {
+    String,
+    Integer,
+    Number,
+    Boolean,
+}
+
 #[derive(Clone, Debug)]
 struct ParameterMapping {
     argument: String,
     original: String,
     required: bool,
     path: bool,
+    kind: ParameterKind,
 }
 
 /// A tool and its originating REST path.
@@ -119,15 +205,32 @@ impl RestToolRegistry {
         let mut query = BTreeMap::new();
         for param in &entry.parameters {
             let value = arguments.and_then(|args| args.get(&param.argument));
-            let value = match value {
-                None | Some(Value::Null) if param.required => {
+            let value = match (value, param.kind) {
+                (None | Some(Value::Null), _) if param.required => {
                     return Err(format!("Missing required parameter: {}", param.argument));
                 }
-                None | Some(Value::Null) => continue,
-                Some(Value::String(value)) => value.clone(),
-                Some(Value::Number(value)) => value.to_string(),
-                Some(Value::Bool(value)) => value.to_string(),
-                Some(_) => {
+                (None | Some(Value::Null), _) => continue,
+                (Some(Value::String(value)), _) => value.clone(),
+                (Some(Value::Number(value)), ParameterKind::Integer) => {
+                    format_integer_number(value)
+                        .ok_or_else(|| format!("Parameter {} must be an integer", param.argument))?
+                }
+                (Some(Value::Number(value)), ParameterKind::Number | ParameterKind::String) => {
+                    value.to_string()
+                }
+                (Some(Value::Number(_)), ParameterKind::Boolean) => {
+                    return Err(format!("Parameter {} must be a boolean", param.argument));
+                }
+                (Some(Value::Bool(value)), ParameterKind::Boolean | ParameterKind::String) => {
+                    value.to_string()
+                }
+                (Some(Value::Bool(_)), ParameterKind::Integer) => {
+                    return Err(format!("Parameter {} must be an integer", param.argument));
+                }
+                (Some(Value::Bool(_)), ParameterKind::Number) => {
+                    return Err(format!("Parameter {} must be a number", param.argument));
+                }
+                (Some(_), _) => {
                     return Err(format!(
                         "Parameter {} must be a string, number, or boolean",
                         param.argument
@@ -178,7 +281,7 @@ fn build_entry(name: String, spec: RestEndpointToolSpec) -> RestToolEntry {
                 argument = format!("{base}_{suffix}");
                 suffix += 1;
             }
-            let schema = scalar_schema(param.schema.as_ref(), param.description);
+            let (kind, schema) = scalar_schema(param.schema.as_ref(), param.description);
             let is_required = path || param.required;
             if is_required {
                 required.push(Value::String(argument.clone()));
@@ -189,6 +292,7 @@ fn build_entry(name: String, spec: RestEndpointToolSpec) -> RestToolEntry {
                 original: param.name,
                 required: is_required,
                 path,
+                kind,
             });
         }
     }
@@ -213,36 +317,90 @@ fn build_entry(name: String, spec: RestEndpointToolSpec) -> RestToolEntry {
     }
 }
 
+const MAX_EXACT_FLOAT_INT: f64 = 9_007_199_254_740_992.0; // 2^53
+
+fn is_integer_value(value: &Value) -> bool {
+    value.as_number().is_some_and(is_integer_number)
+}
+
+fn is_integer_number(number: &serde_json::Number) -> bool {
+    number.is_i64()
+        || number.is_u64()
+        || number
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value.fract() == 0.0)
+}
+
+fn format_integer_number(number: &serde_json::Number) -> Option<String> {
+    if let Some(value) = number.as_i64() {
+        Some(value.to_string())
+    } else if let Some(value) = number.as_u64() {
+        Some(value.to_string())
+    } else if let Some(value) = number.as_f64() {
+        if value.is_finite()
+            && value.fract() == 0.0
+            && (-MAX_EXACT_FLOAT_INT..=MAX_EXACT_FLOAT_INT).contains(&value)
+        {
+            Some((value as i64).to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn value_matches_kind(value: &Value, kind: ParameterKind) -> bool {
+    match kind {
+        ParameterKind::String => value.is_string(),
+        ParameterKind::Integer => is_integer_value(value),
+        ParameterKind::Number => value.is_number(),
+        ParameterKind::Boolean => value.is_boolean(),
+    }
+}
+
 fn scalar_schema(
     source: Option<&Map<String, Value>>,
     description: Option<String>,
-) -> Map<String, Value> {
-    let kind = source
+) -> (ParameterKind, Map<String, Value>) {
+    let (kind_str, kind) = match source
         .and_then(|schema| schema.get("type"))
         .and_then(Value::as_str)
-        .filter(|kind| matches!(*kind, "string" | "integer" | "number" | "boolean"))
-        .unwrap_or("string");
+    {
+        Some("integer") => ("integer", ParameterKind::Integer),
+        Some("number") => ("number", ParameterKind::Number),
+        Some("boolean") => ("boolean", ParameterKind::Boolean),
+        _ => ("string", ParameterKind::String),
+    };
     let mut schema = Map::new();
-    schema.insert("type".into(), json!(kind));
-    if let Some(values) = source
+    schema.insert("type".into(), json!(kind_str));
+    let enum_values = source
         .and_then(|schema| schema.get("enum"))
         .and_then(Value::as_array)
         .filter(|values| {
-            !values.is_empty()
-                && values.iter().all(|value| match kind {
-                    "string" => value.is_string(),
-                    "integer" => value.as_number().is_some_and(|number| {
-                        number.is_i64()
-                            || number.is_u64()
-                            || number.as_f64().is_some_and(|number| number.fract() == 0.0)
-                    }),
-                    "number" => value.is_number(),
-                    "boolean" => value.is_boolean(),
-                    _ => false,
-                })
+            !values.is_empty() && values.iter().all(|value| value_matches_kind(value, kind))
+        });
+    if let Some(values) = enum_values {
+        schema.insert("enum".into(), Value::Array(values.clone()));
+    }
+    if matches!(kind, ParameterKind::Integer | ParameterKind::Number) {
+        for bound in ["minimum", "maximum"] {
+            if let Some(value) = source
+                .and_then(|schema| schema.get(bound))
+                .filter(|value| value_matches_kind(value, kind))
+            {
+                schema.insert(bound.into(), value.clone());
+            }
+        }
+    }
+    if let Some(default) = source
+        .and_then(|schema| schema.get("default"))
+        .filter(|value| {
+            value_matches_kind(value, kind)
+                && enum_values.is_none_or(|values| values.contains(value))
         })
     {
-        schema.insert("enum".into(), Value::Array(values.clone()));
+        schema.insert("default".into(), default.clone());
     }
     if let Some(description) = description.or_else(|| {
         source
@@ -252,7 +410,7 @@ fn scalar_schema(
     }) {
         schema.insert("description".into(), Value::String(description));
     }
-    schema
+    (kind, schema)
 }
 
 fn snake_case(input: &str) -> String {

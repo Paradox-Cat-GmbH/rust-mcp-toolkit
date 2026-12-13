@@ -66,6 +66,22 @@ async fn assert_direct_tool_modes() {
     }
 }
 
+fn assert_zuul_builds_schema(tools: &[rmcp::model::Tool]) {
+    let builds_tool = tools
+        .iter()
+        .find(|t| t.name == "zuul_tenant_builds")
+        .unwrap();
+    let props = &serde_json::to_value(&builds_tool.input_schema).unwrap()["properties"];
+    assert_eq!(props["limit"]["type"], json!("integer"));
+    assert_eq!(props["limit"]["minimum"], json!(1));
+    assert_eq!(props["limit"]["maximum"], json!(200));
+    assert_eq!(props["skip"]["type"], json!("integer"));
+    for flag in ["complete", "final", "held", "voting"] {
+        assert_eq!(props[flag]["type"], json!("boolean"), "{flag}");
+    }
+    assert!(props["tenant"]["description"].is_string());
+}
+
 // Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
 // Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
 // Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
@@ -99,10 +115,12 @@ async fn tool_modes() {
                 .is_err()
         );
     }
+    assert_zuul_builds_schema(&tools.tools);
+
     let data = code_call(
         &client,
         "zuul_tenant_builds",
-        json!({"tenant":"example", "job_name":"-a=b","limit":"2","skip":"0"}),
+        json!({"tenant":"example", "job_name":"-a=b","limit": 2,"skip": 0,"complete": true,"voting": false}),
     )
     .await;
     assert!(data["data"].is_object());
@@ -115,6 +133,18 @@ async fn tool_modes() {
     assert_eq!(
         url.query_pairs().find(|(k, _)| k == "job_name").unwrap().1,
         "-a=b"
+    );
+    assert_eq!(
+        url.query_pairs().find(|(k, _)| k == "limit").unwrap().1,
+        "2"
+    );
+    assert_eq!(
+        url.query_pairs().find(|(k, _)| k == "complete").unwrap().1,
+        "true"
+    );
+    assert_eq!(
+        url.query_pairs().find(|(k, _)| k == "voting").unwrap().1,
+        "false"
     );
     let data = code_call(
         &client,

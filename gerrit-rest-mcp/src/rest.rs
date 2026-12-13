@@ -85,7 +85,7 @@ impl Gerrit {
         query: &BTreeMap<String, String>,
         body: &mut cmd_mcp::ResponseTail,
     ) -> Result<serde_json::Value, String> {
-        let segments = super::catalog::authorize_get(path, params, query)?;
+        let (segments, effective_query) = super::catalog::authorize_get(path, params, query)?;
         let mut url = self.origin.clone();
         {
             let mut path = url
@@ -99,8 +99,8 @@ impl Gerrit {
         // Gerrit resource-ID decoding treats '+' as a space, unlike URL path
         // encoding. Preserve literal plus signs; set_path preserves existing %XX.
         url.set_path(&url.path().replace('+', "%2B"));
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
+        if !effective_query.is_empty() {
+            url.query_pairs_mut().extend_pairs(&effective_query);
         }
         let mut response = self
             .client

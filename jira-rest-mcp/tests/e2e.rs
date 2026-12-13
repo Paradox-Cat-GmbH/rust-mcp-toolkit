@@ -723,6 +723,18 @@ async fn dynamic_openapi_routes_and_tools() {
             ]}},
             "/rest/api/3/widgets/delete":{"post":{}},
             "/rest/agile/1.0/board":{"get":{"operationId":"listBoards"}},
+            "/rest/api/2/search":{"get":{"operationId":"search_1","parameters":[
+                {"in":"query","name":"jql","schema":{"type":"string"}},
+                {"in":"query","name":"maxResults","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}},
+                {"in":"query","name":"bigLimit","schema":{"type":"integer","maximum":1e18}}
+            ]}},
+            "/rest/api/2/applicationrole/{key}":{"get":{"operationId":"get_4"}},
+            "/rest/api/2/issue/{issueIdOrKey}/properties/{propertyKey}":{"get":{"operationId":"getProperty"}},
+            "/rest/api/2/comment/{commentId}/properties/{propertyKey}":{"get":{"operationId":"getProperty"}},
+            "/rest/api/2/alpha":{"get":{"operationId":"getFoo"}},
+            "/rest/api/2/beta":{"get":{"operationId":"get_foo"}},
+            "/rest/api/2/a":{"get":{"operationId":"get"}},
+            "/rest/api/2/z":{"get":{"operationId":"a"}},
             "/rest/api/2/{resource}":{"get":{"operationId":"readResource"}},
             "/rest/api/3/admin/{action}":{"get":{"operationId":"readAdmin"}},
             "/rest/api/3/scalars":{"get":{"operationId":"readScalars", "parameters":[
@@ -746,6 +758,41 @@ async fn dynamic_openapi_routes_and_tools() {
     let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert!(names.contains(&"jira_fetch_widget"));
     assert!(names.contains(&"jira_list_boards"));
+    assert!(names.contains(&"jira_search"), "{names:?}");
+    assert!(!names.contains(&"jira_search_1"), "{names:?}");
+    assert!(names.contains(&"jira_applicationrole_by_key"), "{names:?}");
+    assert!(!names.contains(&"jira_get_4"), "{names:?}");
+    assert!(
+        names.contains(&"jira_issue_properties_by_property_key"),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"jira_comment_properties_by_property_key"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"jira_get_property"), "{names:?}");
+    assert!(!names.contains(&"jira_get_property_2"), "{names:?}");
+    // Normalized camelCase/snake_case duplicates both fall back to path names.
+    assert!(names.contains(&"jira_alpha"), "{names:?}");
+    assert!(names.contains(&"jira_beta"), "{names:?}");
+    assert!(!names.contains(&"jira_get_foo"), "{names:?}");
+    // Fallback path name for /rest/api/2/a does not displace clean unique operationId "a" on /rest/api/2/z.
+    assert!(names.contains(&"jira_a"), "{names:?}");
+    assert!(names.contains(&"jira_read_jira_a"), "{names:?}");
+    assert!(!names.contains(&"jira_a_2"), "{names:?}");
+    let search_tool = tools
+        .iter()
+        .find(|tool| tool.name == "jira_search")
+        .unwrap();
+    let search_schema = serde_json::to_value(&search_tool.input_schema).unwrap();
+    assert_eq!(
+        search_schema["properties"]["maxResults"],
+        json!({"type":"integer","minimum":1,"maximum":100,"default":50})
+    );
+    assert_eq!(
+        search_schema["properties"]["bigLimit"],
+        json!({"type":"integer","maximum":1e18})
+    );
     let scalar_tool = tools
         .iter()
         .find(|tool| tool.name == "jira_read_scalars")

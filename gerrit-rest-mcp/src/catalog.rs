@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 const SOURCE: &str = "https://gerrit-review.googlesource.com/Documentation/rest-api.html";
 const REFERENCE: &str = "Curated upstream Gerrit REST subset, consulted 2026-11-05 (documentation v3.15.0-rc2-350-gb865a813ed); not live deployment version/permission discovery";
 const CATEGORIES: &[&str] = &["server", "changes", "reviews", "files", "projects"];
-const GUIDANCE: &str = "Use the exact template and raw path_parameters; the client encodes each identifier as one URL segment. change_id: positive change number or I plus 40 hex digits; revision_id: current, positive patch number or 4..40 hex commit ID (no change edits). project_name/file_id may contain slash-separated names and Unicode; empty/dot/traversal/control/percent/backslash/query/fragment components and reserved action components are rejected. /COMMIT_MSG and /MERGE_LIST are supported file IDs. Lists require n=1..200 and S=0..4294967295 (wrapper bounds); change search also requires nonempty q. No repeated query keys or o expansions. One page per call; preserve _more_changes/_more_projects in data and choose the next S explicitly. Branch header-only pagination tokens are not supported; use n/S and verify compatibility with your Gerrit version (upstream branch skip documentation is inconsistent). Never follow returned links. Live deployment compatibility has not been tested.";
+const DEFAULT_LIST_LIMIT: &str = "25";
+const DEFAULT_LIST_START: &str = "0";
+const GUIDANCE: &str = "Use the exact template and raw path_parameters; the client encodes each identifier as one URL segment. change_id: positive change number or I plus 40 hex digits; revision_id: current, positive patch number or 4..40 hex commit ID (no change edits). project_name/file_id may contain slash-separated names and Unicode; empty/dot/traversal/control/percent/backslash/query/fragment components and reserved action components are rejected. /COMMIT_MSG and /MERGE_LIST are supported file IDs. Lists default to n=25 and S=0 within wrapper bounds n=1..200 and S=0..4294967295; change search also requires nonempty q. No repeated query keys or o expansions. One page per call; preserve _more_changes/_more_projects in data and choose the next S explicitly. Branch header-only pagination tokens are not supported; use n/S and verify compatibility with your Gerrit version (upstream branch skip documentation is inconsistent). Never follow returned links. Live deployment compatibility has not been tested.";
 
 struct Endpoint {
     path: &'static str,
@@ -28,7 +30,7 @@ const ENDPOINTS: &[Endpoint] = &[
     Endpoint {
         path: "/changes/",
         category: "changes",
-        summary: "Search changes with narrow q and explicit n/S pagination",
+        summary: "Search changes with narrow q and bounded n/S pagination (defaults n=25, S=0)",
         query: &["q", "n", "S"],
         list: true,
         reference: "rest-api-changes.html#list-changes",
@@ -91,6 +93,75 @@ const ENDPOINTS: &[Endpoint] = &[
     },
 ];
 
+fn path_param(name: String) -> cmd_mcp::RestEndpointParam {
+    let description = match name.as_str() {
+        "change_id" => "Positive numeric change ID or I plus 40 hex digits",
+        "revision_id" => {
+            "\"current\", positive patch set number, or 4..40 hex commit ID (no change edits)"
+        }
+        "file_id" => "Relative file path (slash-separated), \"/COMMIT_MSG\", or \"/MERGE_LIST\"",
+        "project_name" => "Raw project name (may contain slashes; do not percent-encode)",
+        _ => "Raw URL path parameter",
+    };
+    cmd_mcp::RestEndpointParam::string(name, true, description)
+}
+
+fn query_param(endpoint: &Endpoint, name: &str) -> cmd_mcp::RestEndpointParam {
+    match name {
+        "q" => cmd_mcp::RestEndpointParam::string(
+            name,
+            endpoint.path == "/changes/",
+            "Nonempty, narrowly scoped Gerrit change search query",
+        ),
+        "n" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Maximum results per page (1..=200, default 25)",
+            Some(1),
+            Some(200),
+            Some(25),
+        ),
+        "S" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Number of results to skip (0..=4294967295, default 0)",
+            Some(0),
+            Some(i64::from(u32::MAX)),
+            Some(0),
+        ),
+        "p" => cmd_mcp::RestEndpointParam::string(name, false, "Project name prefix filter"),
+        "m" => cmd_mcp::RestEndpointParam::string(name, false, "Case-insensitive substring filter"),
+        "whitespace" => cmd_mcp::RestEndpointParam::string_enum(
+            name,
+            false,
+            "Diff whitespace handling mode",
+            &[
+                "IGNORE_NONE",
+                "IGNORE_TRAILING",
+                "IGNORE_LEADING_AND_TRAILING",
+                "IGNORE_ALL",
+            ],
+        ),
+        "base" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Positive base patch set number to diff against (mutually exclusive with parent)",
+            Some(1),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        "parent" => cmd_mcp::RestEndpointParam::integer(
+            name,
+            false,
+            "Positive 1-based parent number for merge diffs (mutually exclusive with base)",
+            Some(1),
+            Some(i64::from(u32::MAX)),
+            None,
+        ),
+        _ => cmd_mcp::RestEndpointParam::string(name, false, "Query parameter"),
+    }
+}
+
 pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     let specs = ENDPOINTS
         .iter()
@@ -100,23 +171,12 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
             description: endpoint.summary.to_string(),
             path_params: cmd_mcp::extract_path_params(endpoint.path)
                 .into_iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name,
-                    description: None,
-                    required: true,
-                    schema: None,
-                })
+                .map(path_param)
                 .collect(),
             query_params: endpoint
                 .query
                 .iter()
-                .map(|name| cmd_mcp::RestEndpointParam {
-                    name: (*name).to_string(),
-                    description: None,
-                    required: endpoint.list && matches!(*name, "n" | "S")
-                        || endpoint.path == "/changes/" && *name == "q",
-                    schema: None,
-                })
+                .map(|name| query_param(endpoint, name))
                 .collect(),
             strip_prefixes: &["/"],
         })
@@ -158,12 +218,36 @@ fn safe_name(value: &str) -> bool {
         })
 }
 
-/// Returns unencoded URL segments after fully authorizing the request.
+fn apply_list_pagination(query: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let n_valid = match query.get("n") {
+        Some(v) => number(v, 1, 200),
+        None => {
+            query.insert("n".into(), DEFAULT_LIST_LIMIT.into());
+            true
+        }
+    };
+    let s_valid = match query.get("S") {
+        Some(v) => number(v, 0, u32::MAX as u64),
+        None => {
+            query.insert("S".into(), DEFAULT_LIST_START.into());
+            true
+        }
+    };
+    if !n_valid || !s_valid {
+        return Err(
+            "List reads require n=1..200 and S=0..4294967295 (wrapper bounds; defaults n=25, S=0)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Returns unencoded URL segments and effective query parameters after authorizing the request.
 pub(crate) fn authorize_get(
     path: &str,
     params: &BTreeMap<String, String>,
     query: &BTreeMap<String, String>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let e = ENDPOINTS
         .iter()
         .find(|e| e.path == path)
@@ -209,29 +293,23 @@ pub(crate) fn authorize_get(
     }) {
         return Err("Unknown/oversized query parameter; consult the exact catalog template".into());
     }
-    if e.list
-        && (!query.get("n").is_some_and(|v| number(v, 1, 200))
-            || !query
-                .get("S")
-                .is_some_and(|v| number(v, 0, u32::MAX as u64)))
-    {
-        return Err(
-            "List reads require explicit n=1..200 and S=0..4294967295 (wrapper bounds)".into(),
-        );
+    let mut effective_query = query.clone();
+    if e.list {
+        apply_list_pagination(&mut effective_query)?;
     }
-    if path == "/changes/" && query.get("q").is_none_or(|q| q.trim().is_empty()) {
+    if path == "/changes/" && effective_query.get("q").is_none_or(|q| q.trim().is_empty()) {
         return Err("Change search requires a nonempty, narrowly scoped q".into());
     }
-    if query
+    if effective_query
         .iter()
         .any(|(k, v)| matches!(k.as_str(), "base" | "parent") && !number(v, 1, u32::MAX as u64))
-        || query.contains_key("base") && query.contains_key("parent")
+        || effective_query.contains_key("base") && effective_query.contains_key("parent")
     {
         return Err(
             "base or parent must be a positive patch/parent number; do not combine them".into(),
         );
     }
-    if query.get("whitespace").is_some_and(|v| {
+    if effective_query.get("whitespace").is_some_and(|v| {
         ![
             "IGNORE_NONE",
             "IGNORE_TRAILING",
@@ -242,16 +320,18 @@ pub(crate) fn authorize_get(
     }) {
         return Err("Unsupported diff whitespace option".into());
     }
-    Ok(path
-        .strip_prefix('/')
-        .unwrap()
-        .split('/')
-        .map(|s| {
-            s.strip_prefix('{')
-                .and_then(|s| s.strip_suffix('}'))
-                .map_or_else(|| s.to_owned(), |key| params[key].clone())
-        })
-        .collect())
+    Ok((
+        path.strip_prefix('/')
+            .unwrap()
+            .split('/')
+            .map(|s| {
+                s.strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .map_or_else(|| s.to_owned(), |key| params[key].clone())
+            })
+            .collect(),
+        effective_query,
+    ))
 }
 
 fn example(e: &Endpoint) -> Value {

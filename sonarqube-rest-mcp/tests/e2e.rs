@@ -163,7 +163,7 @@ impl Fixture {
                                 {"path":"api/qualitygates","actions":[{"key":"project_status","post":false,"params":[{"key":"projectKey","required":true},{"key":"branch"},{"key":"pullRequest"}]}]},
                                 {"path":"api/project_analyses","actions":[{"key":"search","post":false,"params":[{"key":"project","required":true},{"key":"p"},{"key":"ps"}]}]},
                                 {"path":"api/project_branches","actions":[{"key":"list","post":false,"params":[{"key":"project","required":true}]}]},
-                                {"path":"api/issues","actions":[{"key":"search","post":false,"params":[{"key":"components"},{"key":"componentKeys"},{"key":"projects","internal":true},{"key":"issueStatuses"},{"key":"statuses"},{"key":"p"},{"key":"ps"}]},{"key":"do_transition","post":false}]},
+                                {"path":"api/issues","actions":[{"key":"search","post":false,"params":[{"key":"components"},{"key":"componentKeys"},{"key":"projects","internal":true},{"key":"issueStatuses","description":"Comma-separated list of issue statuses","possibleValues":["OPEN","CONFIRMED","FIXED"]},{"key":"statuses"},{"key":"asc","description":"Ascending sort","possibleValues":["true","false","yes","no"],"defaultValue":"true"},{"key":"resolved","description":"To match resolved or unresolved issues","defaultValue":"false"},{"key":"s","description":format!("Sort field {TOKEN}"),"possibleValues":["CREATION_DATE","UPDATE_DATE"]},{"key":"p","description":"1-based page number","defaultValue":"1"},{"key":"ps","description":"Page size","maximumValue":500,"defaultValue":"100"},{"key":"ratio","description":"Score threshold","type":"number","maximumValue":5.5,"defaultValue":"2.5"},{"key":"level","description":"Numeric level","type":"integer","possibleValues":["1","2"],"defaultValue":"1"},{"key":"onlyTrue","description":"Restricted boolean","type":"boolean","possibleValues":["true"]}]},{"key":"do_transition","post":false}]},
                                 {"path":"api/probe","actions":[{"key":"post_action","post":true},{"key":"hidden","post":false,"internal":true},{"key":"missing"},{"key":"malformed","post":"false"}]}
                             ]}).to_string()
                         });
@@ -441,11 +441,50 @@ async fn semantic_tool_mode_and_live_policy() {
                 .await;
             assert!(unknown.is_err(), "{name}");
         }
+        let issues = tools
+            .iter()
+            .find(|t| t.name == "sonarqube_issues_search")
+            .unwrap();
+        let issue_props = &issues.input_schema["properties"];
+        assert_eq!(issue_props["p"]["type"], json!("integer"));
+        assert_eq!(issue_props["p"]["default"], json!(1));
+        assert_eq!(issue_props["ps"]["type"], json!("integer"));
+        assert_eq!(issue_props["ps"]["maximum"], json!(500));
+        assert_eq!(issue_props["ps"]["default"], json!(100));
+        assert_eq!(issue_props["ratio"]["type"], json!("number"));
+        assert_eq!(issue_props["ratio"]["maximum"], json!(5.5));
+        assert_eq!(issue_props["ratio"]["default"], json!(2.5));
+        assert_eq!(issue_props["level"]["type"], json!("integer"));
+        assert_eq!(issue_props["level"]["enum"], json!([1, 2]));
+        assert_eq!(issue_props["level"]["default"], json!(1));
+        assert_eq!(issue_props["onlyTrue"]["type"], json!("boolean"));
+        assert_eq!(issue_props["onlyTrue"]["enum"], json!([true]));
+        assert_eq!(issue_props["asc"]["type"], json!("boolean"));
+        assert_eq!(issue_props["asc"]["default"], json!(true));
+        assert_eq!(issue_props["resolved"]["type"], json!("boolean"));
+        assert_eq!(issue_props["resolved"]["default"], json!(false));
+        assert_eq!(
+            issue_props["s"]["enum"],
+            json!(["CREATION_DATE", "UPDATE_DATE"])
+        );
+        let s_desc = issue_props["s"]["description"].as_str().unwrap();
+        assert!(!s_desc.contains(TOKEN), "{s_desc}");
+        assert!(s_desc.contains("[REDACTED]"), "{s_desc}");
+        // Comma-separated multi-value parameters stay string with allowed values in description.
+        assert_eq!(issue_props["issueStatuses"]["type"], json!("string"));
+        assert!(issue_props["issueStatuses"].get("enum").is_none());
+        assert!(
+            issue_props["issueStatuses"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("OPEN, CONFIRMED, FIXED")
+        );
+
         let before = fixture.requests().len();
         let result = semantic_call(
             &client,
             "sonarqube_issues_search",
-            json!({"components":"project:one","issueStatuses":"OPEN"}),
+            json!({"components":"project:one","issueStatuses":"OPEN,CONFIRMED","p": 1,"ps": 50,"resolved": false}),
         )
         .await;
         assert_eq!(result["data"]["message"], "fixture-success");
@@ -460,7 +499,13 @@ async fn semantic_tool_mode_and_live_policy() {
         assert_get(
             &requests[before + 2],
             "/api/issues/search",
-            &["components=project:one", "issueStatuses=OPEN"],
+            &[
+                "components=project:one",
+                "issueStatuses=OPEN,CONFIRMED",
+                "p=1",
+                "ps=50",
+                "resolved=false",
+            ],
         );
         let result = semantic_call(
             &client,

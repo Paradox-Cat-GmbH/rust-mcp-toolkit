@@ -15,6 +15,30 @@ client to spawn the installed binary (or use the absolute path to
 zuul-rest-mcp --zuul-site https://zuul.example.com/
 ```
 
+OpenCode V2 local-server configuration (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` and set `"codemode": false`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "zuul": {
+        "type": "local",
+        "command": [
+          "/absolute/path/to/zuul-rest-mcp",
+          "--tool-mode",
+          "codemode",
+          "--zuul-site",
+          "https://zuul.example.com/"
+        ],
+        "codemode": true
+      }
+    }
+  }
+}
+```
+
 Inherit `ZUUL_API_TOKEN` from the process environment. Do not copy its value into
 client configuration, command arguments, requests or logs. It is read at startup
 and sent only as `Authorization: Bearer …` to the configured HTTPS origin. No

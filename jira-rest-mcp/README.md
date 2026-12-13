@@ -30,9 +30,10 @@ use Bearer authentication, with no email/login configuration. The token and any
 enabled write permission belong to the shared startup account, not an individual
 tool call.
 
-OpenCode V2 local-server configuration (adapt the schema for other harnesses;
-start OpenCode with the documented token environment; this snippet intentionally
-omits environment wiring):
+OpenCode V2 local-server configuration (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` and set `"codemode": false`; adapt the schema for other
+harnesses; start OpenCode with the documented token environment; this snippet
+intentionally omits environment wiring):
 
 ```json
 {
@@ -43,6 +44,8 @@ omits environment wiring):
         "type": "local",
         "command": [
           "/absolute/path/to/jira-rest-mcp",
+          "--tool-mode",
+          "codemode",
           "--openapi-url",
           "https://dac-static.atlassian.com/server/jira/platform/jira_software_dc_10003_swagger.v3.json",
           "--jira-site",
@@ -50,7 +53,7 @@ omits environment wiring):
           "--download-root",
           "/absolute/path/to/downloads"
         ],
-        "codemode": false
+        "codemode": true
       }
     }
   }

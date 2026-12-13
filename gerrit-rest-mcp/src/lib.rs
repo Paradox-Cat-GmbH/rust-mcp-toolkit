@@ -122,7 +122,7 @@ struct Native {
 enum Action {
     /// Offline progressive catalog, exact templates and safe-query examples.
     Catalog(cmd_mcp::CatalogArgs),
-    /// GET an exact template; raw placeholders encode once. Lists require explicit n/S.
+    /// GET an exact template; raw placeholders encode once. Lists default to n=25, S=0.
     Get {
         #[arg(long)]
         path: String,
