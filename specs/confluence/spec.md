@@ -112,14 +112,14 @@ The server SHALL support default MCP stdio and loopback-only unauthenticated Str
 - **Tests:** [`startup_validation`](../../confluence-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (CONF-004-b) HTTP tools and private sessions
-- **WHEN** two clients connect to loopback `/mcp`
-- **THEN** both receive only the command adapter and complete CLI GET/catalog results, while removed operation/inspection calls fail
+- **WHEN** clients connect to loopback `/mcp` in direct and codemode
+- **THEN** direct clients receive the command adapter and complete CLI GET/catalog results in independent sessions, while codemode exposes endpoint tools with JSON results and rejects the command, generic catalog/get and unapproved operations
 - **Implementation:** [`main`](../../confluence-rest-mcp/src/main.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
 - **Tests:** [`http_private_sessions`](../../confluence-rest-mcp/tests/e2e.rs)
 
 ### Requirement: CONF-005 CLI frontends
 
-The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration; codemode follows CMD-017. Original CA material SHALL be snapshotted for the server lifetime.
+The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with path and query parameters, not `confluence_command`, `confluence_catalog` or `confluence_get`; their JSON results and authorization follow CMD-017. Original CA material SHALL be snapshotted for the server lifetime.
 
 #### Scenario: (CONF-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

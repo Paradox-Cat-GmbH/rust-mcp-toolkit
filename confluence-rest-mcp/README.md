@@ -56,6 +56,7 @@ daemon-only. MCP calls cannot change startup configuration.
 | `--confluence-site <URL>` | Not set | Bare HTTPS origin only, without a path, userinfo, query or fragment. Omit for offline catalog mode; when set, Bearer auth requires `CONFLUENCE_API_TOKEN` (1–8192 bytes of ASCII letters, digits or `-._~+/=`); there is no email/login option. |
 | `--confluence-ca-cert <PATH>` | Not set | Additional trusted PEM CA; requires `--confluence-site`, and TLS/hostname verification stays enabled. |
 | `--timeout-seconds <SECONDS>` | `300` | Request deadline in seconds; accepts `1`–`1800`. |
+| `--tool-mode <direct\|codemode>` | `direct` | Select the CLI command adapter or per-endpoint JSON tools at startup. |
 | `--help`, `-h` | Built in | Print daemon usage and exit. |
 
 ## CLI and MCP discovery
@@ -64,7 +65,8 @@ daemon-only. MCP calls cannot change startup configuration.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `confluence_command` | The single MCP tool; accepts a literal `args` array for the companion CLI. |
+| MCP direct | `confluence_command` | The single direct-mode tool; accepts a literal `args` array for the companion CLI. |
+| MCP codemode | Per-endpoint tools, e.g. `confluence_content` | Discover schemas with MCP tools/list; call with endpoint path/query parameters. |
 | Native CLI | `catalog` | Offline progressive route catalog; use `--search`, `--category`, `--offset` and `--limit` for summaries, or an exact `--path` alone. |
 | Native CLI | `get` | Allowlisted GET only, using `--path` and repeated raw `--query KEY=VALUE`; requires a configured site and startup token. |
 | Native CLI | `check-config` | Check the configured origin, credentials and CA without contacting Confluence. |
@@ -86,9 +88,12 @@ confluence-cli --confluence-site https://confluence.example.org get --path /rest
 ```
 
 Catalogs include executable CLI argument arrays. Native stdout is complete YAML;
-MCP returns real exit status/stdout/stderr, not a direct domain-YAML response.
-Old `confluence_catalog`/`confluence_get` MCP tools are removed. Reconnect and
-migrate callers.
+direct mode returns real exit status/stdout/stderr. With `--tool-mode codemode`,
+the curated GET endpoints become individual tools returning bounded JSON. For
+example, call `confluence_content` with `{"spaceKey":"DEMO","title":"Example"}`.
+Codemode omits `confluence_command` and the old `confluence_catalog` and
+`confluence_get` tools; reconnect and migrate callers. Both modes enforce the
+same route and parameter policy.
 See the [shared CLI/output contract](../cmd-mcp/README.md#cli-first-services).
 
 The catalog is a deliberately curated subset, not an OpenAPI mirror or live
@@ -157,7 +162,7 @@ and make another allowlisted request only as needed; never pass that URL directl
 Stop/report zero or nonadvancing pages. A bounded page is not the whole collection
 and does not by itself establish an exact total.
 
-Results contain complete redacted values as readable YAML text for the requested remote page, with no JSON wrapper,
+Direct-mode and CLI results contain complete redacted values as readable YAML text for the requested remote page, with no JSON wrapper,
 inspection tools or completed-output storage. Raw bodies and serialized results
 have 64 MiB ceilings; overflow returns an explicit incomplete error containing
 a redacted diagnostic tail. Remote pagination is separate from output limits.

@@ -697,10 +697,159 @@ async fn semantic_call(client: &Client, name: &str, args: Value) -> Value {
     serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
 }
 
+// Requirement: (JIRA-009) | specs/jira/spec.md#requirement-jira-009-runtime-openapi-source
+// Documented routes and queries are authorized subject to fixed safety boundaries.
+// Scenario: (JIRA-009-d) | specs/jira/spec.md#scenario-hostile-document-cannot-broaden-policy
+// Dynamic endpoint tools respect write-only shadowing and the safety denylist.
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Codemode exposes typed endpoint operations with the same authorization boundaries.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Generated schemas accept scalar arguments and calls retain policy checks.
+// Proves: configured GET tools reach the fixed Jira server while blocked and write-only paths do not.
+// Flow: start a custom OpenAPI fixture and codemode daemon, inspect tools, and call permitted and blocked endpoints.
+#[tokio::test]
+async fn dynamic_openapi_routes_and_tools() {
+    let fixture = Fixture::start().await;
+    let overview = run_native_catalog(fixture.openapi.url(), 10).await;
+    let text = process_text(&overview);
+    assert!(text.contains("callable_endpoint_count: 181"), "{text}");
+
+    fixture.openapi.replace_document(json!({
+        "openapi":"3.0.1", "info":{"title":"Custom","version":"1"},
+        "paths":{
+            "/rest/api/3/widgets/{id}":{"get":{"operationId":"fetchWidget", "parameters":[
+                {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
+                {"in":"query","name":"view","required":true,"schema":{"type":"string"}}
+            ]}},
+            "/rest/api/3/widgets/delete":{"post":{}},
+            "/rest/agile/1.0/board":{"get":{"operationId":"listBoards"}},
+            "/rest/api/2/{resource}":{"get":{"operationId":"readResource"}},
+            "/rest/api/3/admin/{action}":{"get":{"operationId":"readAdmin"}},
+            "/rest/api/3/scalars":{"get":{"operationId":"readScalars", "parameters":[
+                {"in":"query","name":"list","required":true,"description":"parameter description","schema":{"type":"array","items":{"type":"string"},"description":"schema description"}},
+                {"in":"query","name":"identifier","required":true,"schema":{"$ref":"#/components/schemas/Identifier"}},
+                {"in":"query","name":"choice","schema":{"type":"string","enum":["a","b"],"description":"fallback"}},
+                {"in":"query","name":"invalid","schema":{"type":"string","enum":["a",null],"oneOf":[{"$ref":"#/components/schemas/Identifier"}]}},
+                {"in":"query","name":"whole","schema":{"type":"integer","enum":[1,2]}},
+                {"in":"query","name":"fraction","schema":{"type":"integer","enum":[1,1.5]}},
+                {"in":"query","name":"flag","schema":{"type":"boolean","enum":[true,false]}},
+                {"in":"query","name":"amount","schema":{"type":"number","enum":[1,1.5]}},
+                {"in":"query","name":"object","schema":{"type":"object","properties":{"id":{"$ref":"#/components/schemas/Identifier"}}}}
+            ]}}
+        },
+        "components":{"schemas":{"Identifier":{"type":"string"}}}
+    }));
+    let mut command = fixture.command(true);
+    command.args(["--tool-mode", "codemode"]);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let tools = client.peer().list_all_tools().await.unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert!(names.contains(&"jira_fetch_widget"));
+    assert!(names.contains(&"jira_list_boards"));
+    let scalar_tool = tools
+        .iter()
+        .find(|tool| tool.name == "jira_read_scalars")
+        .unwrap();
+    let schema = serde_json::to_value(&scalar_tool.input_schema).unwrap();
+    let properties = &schema["properties"];
+    assert_eq!(
+        properties["list"],
+        json!({"type":"string","description":"parameter description"})
+    );
+    assert_eq!(properties["identifier"], json!({"type":"string"}));
+    assert_eq!(
+        properties["choice"],
+        json!({"type":"string","enum":["a","b"],"description":"fallback"})
+    );
+    assert_eq!(properties["invalid"], json!({"type":"string"}));
+    assert_eq!(properties["whole"], json!({"type":"integer","enum":[1,2]}));
+    assert_eq!(properties["fraction"], json!({"type":"integer"}));
+    assert_eq!(
+        properties["flag"],
+        json!({"type":"boolean","enum":[true,false]})
+    );
+    assert_eq!(
+        properties["amount"],
+        json!({"type":"number","enum":[1,1.5]})
+    );
+    assert_eq!(properties["object"], json!({"type":"string"}));
+    assert!(!schema.to_string().contains("$ref"), "{schema}");
+    for name in [
+        "jira_get",
+        "jira_catalog",
+        "jira_command",
+        "jira_admin_start",
+        "jira_screens",
+    ] {
+        assert!(!names.contains(&name), "{names:?}");
+    }
+    let missing = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("jira_fetch_widget"))
+        .await;
+    assert!(missing.is_err());
+    let before = fixture.requests.lock().unwrap().len();
+    let blocked = semantic_call(
+        &client,
+        "jira_fetch_widget",
+        json!({"id":"delete","view":"x"}),
+    )
+    .await;
+    assert!(blocked["error"].is_string(), "{blocked}");
+    for (name, args) in [
+        ("jira_read_resource", json!({"resource":"email-templates"})),
+        ("jira_read_resource", json!({"resource":"screens"})),
+        ("jira_read_admin", json!({"action":"start"})),
+        ("jira_read_admin", json!({"action":"apply-changes"})),
+    ] {
+        let blocked = semantic_call(&client, name, args).await;
+        assert!(blocked["error"].is_string(), "{blocked}");
+    }
+    assert_eq!(fixture.requests.lock().unwrap().len(), before);
+    let scalar_result = semantic_call(
+        &client,
+        "jira_read_scalars",
+        json!({"list":"one,two","identifier":"abc"}),
+    )
+    .await;
+    assert!(scalar_result["error"].is_null(), "{scalar_result}");
+    let safe = semantic_call(&client, "jira_read_admin", json!({"action":"status"})).await;
+    assert!(safe["error"].is_null(), "{safe}");
+    let _ = semantic_call(
+        &client,
+        "jira_fetch_widget",
+        json!({"id":"123","view":"one two"}),
+    )
+    .await;
+    let requests = fixture.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("GET /rest/api/3/scalars?identifier=abc&list=one%2Ctwo")),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("GET /rest/api/3/admin/status ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("GET /rest/api/3/widgets/123?view=one+two")),
+        "{requests:?}"
+    );
+}
+
 // Requirement: (JIRA-001) | specs/jira/spec.md#requirement-jira-001-fixed-origin-get
 // Typed calls preserve read-only policy and encoding.
 // Scenario: (JIRA-001-e) | specs/jira/spec.md#scenario-strict-read-only-execution-policy
 // Unknown routes are rejected before contacting Jira.
+// Requirement: (JIRA-003) | specs/jira/spec.md#requirement-jira-003-progressive-catalog
+// Codemode exposes source-derived endpoint tools rather than the direct adapter.
+// Scenario: (JIRA-003-b) | specs/jira/spec.md#scenario-search-and-exact-endpoint-details
+// Discovered endpoint tools enforce the same GET safety policy and startup write gate.
 // Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
 // Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
 // Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
@@ -758,20 +907,15 @@ async fn semantic_tool_mode_and_policies() {
             );
             continue;
         }
-        let mut expected = vec![
-            "jira_catalog",
+        for name in [
+            "jira_issue_by_issue_id_or_key",
             "jira_download_attachment",
-            "jira_get",
             "jira_jql_watch",
-        ];
-        if write {
-            expected.push("jira_assign_self");
-            expected.sort();
+        ] {
+            assert!(names.iter().any(|entry| entry == name), "{names:?}");
         }
-        assert_eq!(names, expected);
+        assert_eq!(names.iter().any(|name| name == "jira_assign_self"), write);
         for (name, keys) in [
-            ("jira_catalog", &["cli", "endpoint_count", "error"][..]),
-            ("jira_get", &["data", "error"][..]),
             (
                 "jira_download_attachment",
                 &["filename", "path", "bytes", "error"][..],
@@ -805,9 +949,14 @@ async fn semantic_tool_mode_and_policies() {
             }
         }
         for name in if write {
-            vec!["jira_command"]
+            vec!["jira_command", "jira_get", "jira_catalog"]
         } else {
-            vec!["jira_command", "jira_assign_self"]
+            vec![
+                "jira_command",
+                "jira_get",
+                "jira_catalog",
+                "jira_assign_self",
+            ]
         } {
             let result = client
                 .peer()
@@ -820,32 +969,21 @@ async fn semantic_tool_mode_and_policies() {
                     ),
                 )
                 .await;
-            assert!(result.is_err() || result.unwrap().is_error == Some(true));
+            let error = result.expect_err("removed tools must be unknown");
+            assert!(error.to_string().contains("Unknown tool"), "{error}");
         }
-        let catalog = semantic_call(&client, "jira_catalog", json!({"limit":1})).await;
-        assert!(
-            catalog.is_object() && catalog.get("error").is_none(),
-            "{catalog}"
-        );
-        let catalog = semantic_call(&client, "jira_catalog", json!({})).await;
-        assert!(catalog["cli"].get("tool").is_none());
-        assert_eq!(
-            catalog["cli"]["codemode_tools"],
-            json!({"catalog":"jira_catalog", "get":"jira_get", "download_attachment":"jira_download_attachment"})
-        );
-        assert!(!catalog.to_string().contains("jira_command"));
         let result = semantic_call(
             &client,
-            "jira_get",
-            json!({"path":"/rest/api/2/issue/TEST-123","query":{"fields":"summary"}}),
+            "jira_issue_by_issue_id_or_key",
+            json!({"issueIdOrKey":"TEST-123","fields":"summary"}),
         )
         .await;
         assert_eq!(result["data"]["key"], "TEST-123");
         let before = fixture.requests.lock().unwrap().len();
         let denied = semantic_call(
             &client,
-            "jira_get",
-            json!({"path":"/rest/api/2/issue/TEST-123/assignee"}),
+            "jira_issue_by_issue_id_or_key",
+            json!({"issueIdOrKey":"../assignee"}),
         )
         .await;
         assert!(denied["error"].is_string(), "{denied}");
@@ -854,8 +992,8 @@ async fn semantic_tool_mode_and_policies() {
         let bad = client
             .peer()
             .call_tool(
-                CallToolRequestParams::new("jira_get").with_arguments(
-                    json!({"path":"/rest/api/2/issue/TEST-123","extra":true})
+                CallToolRequestParams::new("jira_issue_by_issue_id_or_key").with_arguments(
+                    json!({"issueIdOrKey":"TEST-123","extra":true})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1871,7 +2009,7 @@ async fn query_guidance_and_encoding() {
 // Scenario: (JIRA-003-a) | specs/jira/spec.md#scenario-catalog-overview
 // Catalog-only discovery returns the scoped overview and minimal request guidance after one bounded source fetch.
 // Scenario: (JIRA-003-b) | specs/jira/spec.md#scenario-search-and-exact-endpoint-details
-// Policy-reviewed summaries paginate and exact templates disclose source parameters/examples.
+// Documented GET summaries paginate and exact templates disclose source parameters/examples and safety status.
 // Requirement: (JIRA-005) | specs/jira/spec.md#requirement-jira-005-complete-response-output
 // Catalog payloads are directly returned as readable structured text.
 // Scenario: (JIRA-005-c) | specs/jira/spec.md#scenario-direct-readable-structured-text
@@ -1880,7 +2018,7 @@ async fn query_guidance_and_encoding() {
 // Catalog pages use readable structured fields.
 // Scenario: (CMD-014-b) | specs/cmd/spec.md#scenario-structured-tools-return-readable-fields
 // The source-backed tool returns YAML fields without a JSON wrapper.
-// Proves: progressive documentation is readable, bounded and separate from Jira authorization or Jira network access.
+// Proves: progressive documentation is readable, bounded and available without Jira network access.
 // Flow: start a loopback OpenAPI fixture, launch without Jira credentials/site, inspect overview/pages/details and invalid combinations, then assert one unauthenticated documentation request and zero Jira requests.
 #[tokio::test]
 async fn catalog_progressive_disclosure() {
@@ -1924,7 +2062,7 @@ async fn catalog_progressive_disclosure() {
     let scope = overview["scope"].as_str().unwrap();
     assert!(scope.contains("metadata only"));
     assert!(scope.contains("not live version discovery"));
-    assert!(scope.contains("10.3.26"));
+    assert!(scope.contains("safety denylist"));
     assert!(overview.get("version_kind").is_none());
     assert!(overview.get("authorization_scope").is_none());
     assert!(overview.to_string().len() < 6000);
@@ -2314,11 +2452,11 @@ async fn runtime_openapi_snapshot_lifecycle() {
 }
 
 // Requirement: (JIRA-009) | specs/jira/spec.md#requirement-jira-009-runtime-openapi-source
-// OpenAPI is required only by catalog and configured-source validation, not native Jira execution.
+// GET and catalog consume OpenAPI, while help, downloads and assignment do not.
 // Scenario: (JIRA-009-e) | specs/jira/spec.md#scenario-schema-free-native-commands-skip-openapi
-// Help, GET/download, self-assignment and source-free config checks do not fetch, open or parse ignored schema inputs.
-// Proves: No-source GET, download and self-assignment return Jira data, saved bytes and HTTP-204 acceptance; each also succeeds with malformed and unreachable OpenAPI URLs, assignment ignores a reachable malformed document, and schema-consuming commands retain source validation without OpenAPI contact from schema-free calls.
-// Flow: start local Jira/OpenAPI fixtures and reserve then release a loopback port; run production help, no-source and snapshot-backed operations, a reachable-source assignment, GET/download/assignment with malformed and unreachable URLs, and config checks; assert Jira results, files, accepted writes and empty source logs, then exercise missing/malformed/valid source-consuming catalog/config commands.
+// Help, download, self-assignment and source-free config checks do not consume ignored schema inputs; GET requires a valid source.
+// Proves: GET rejects missing, unreadable, malformed and unreachable sources before Jira traffic and succeeds with a valid URL; schema-free operations ignore those sources.
+// Flow: run native help, GET, download, assignment and configuration checks against local Jira/OpenAPI fixtures with absent, invalid and valid sources, checking results and request logs.
 #[tokio::test]
 async fn schema_free_native_commands_skip_openapi() {
     let f = Fixture::start().await;
@@ -2368,9 +2506,8 @@ async fn schema_free_native_commands_skip_openapi() {
         .output()
         .await
         .unwrap();
-    assert!(output.status.success(), "{}", process_text(&output));
-    let value: Value = serde_yaml_ng::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
-    assert_eq!(value["data"]["key"], "TEST-123");
+    assert!(!output.status.success(), "{}", process_text(&output));
+    assert!(process_text(&output).contains("--openapi-url is required"));
 
     let mut get_with_missing_snapshot = f.native_cli_without_source(false, 5);
     let output = get_with_missing_snapshot
@@ -2381,8 +2518,8 @@ async fn schema_free_native_commands_skip_openapi() {
         .await
         .unwrap();
     assert!(
-        output.status.success(),
-        "unreadable ignored snapshot must not affect GET: {}",
+        !output.status.success(),
+        "unreadable snapshot must fail GET: {}",
         process_text(&output)
     );
 
@@ -2500,23 +2637,11 @@ async fn schema_free_native_commands_skip_openapi() {
             .await
             .unwrap();
         assert!(
-            output.status.success(),
-            "{label} OpenAPI URL must not affect GET: {}",
+            !output.status.success(),
+            "{label}: {}",
             process_text(&output)
         );
-        let value: Value =
-            serde_yaml_ng::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
-        assert_eq!(value["data"]["key"], "TEST-123");
-        assert_eq!(value["data"]["summary"], "[REDACTED]");
-        {
-            let requests = f.requests.lock().unwrap();
-            assert_eq!(requests.len(), get_request_start + 1);
-            assert!(
-                requests[get_request_start]
-                    .starts_with("JIRA: GET /rest/api/2/issue/TEST-123 HTTP/1.1")
-            );
-            assert!(requests[get_request_start].contains("authorization: Bearer fixture-secret"));
-        }
+        assert_eq!(f.requests.lock().unwrap().len(), get_request_start);
         assert!(f.openapi.requests().is_empty());
 
         let filename = format!("native-{label}-source.bin");
@@ -2684,18 +2809,28 @@ async fn schema_free_native_commands_skip_openapi() {
         process_text(&configured_check)
     );
     assert_eq!(f.openapi.requests().len(), 3);
+    let output = f
+        .native_cli(false, 5)
+        .args(["get", "--path", "/rest/api/2/issue/TEST-123"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}", process_text(&output));
+    let value: Value = serde_yaml_ng::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(value["data"]["key"], "TEST-123");
+    assert_eq!(f.openapi.requests().len(), 4);
 }
 
 // Requirement: (JIRA-009) | specs/jira/spec.md#requirement-jira-009-runtime-openapi-source
 // Daemon schema is optional and its pinned path is forwarded only to schema consumers.
 // Scenario: (JIRA-009-f) | specs/jira/spec.md#scenario-optional-daemon-source-and-conditional-snapshot-forwarding
-// No-source MCP startup retains GET, write-gated assignment and JQL watches; configured source forwarding is limited to catalog/config validation.
+// No-source MCP startup retains download, write-gated assignment and JQL watches; GET requires a source.
 // Requirement: (CMD-015) | specs/cmd/spec.md#requirement-cmd-015-cli-first-mcp-adapters
 // Startup configuration remains immutable while child invocations preserve literal command arguments.
 // Scenario: (CMD-015-c) | specs/cmd/spec.md#scenario-pinned-startup-configuration
-// The recording companion confirms only catalog and source-validating check-config receive the pinned snapshot; GET, download and assignment remain schema-free.
-// Proves: A no-source daemon starts with a schema-free companion and serves GET/assignment/JQL; a configured daemon fetches once and records snapshot arguments only for catalog/config validation, not help, invalid requests, ordinary GET, download, assignment or data values resembling commands/help.
-// Flow: install a recording companion fixture, start a no-source production daemon and call config/catalog/help/GET/assignment/JQL actions, then start a configured write-enabled daemon and call catalog/config/help/invalid/data-value/GET/download/assignment actions; assert exact source counts and per-command recorded child argv before shutting down both processes.
+// The recording companion confirms GET, catalog and source-validating check-config receive the pinned snapshot; download and assignment remain schema-free.
+// Proves: a no-source daemon serves assignment/JQL but rejects GET/catalog; a configured daemon fetches once and forwards snapshots to GET/catalog/config, not schema-free commands.
+// Flow: install a recording companion, exercise no-source and configured production daemons, and assert source counts, results and child argv.
 #[tokio::test]
 async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
     let f = Fixture::start().await;
@@ -2743,7 +2878,24 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
         ],
     )
     .await;
-    assert_eq!(read["data"]["key"], "TEST-123");
+    assert!(
+        read["error"]
+            .as_str()
+            .unwrap()
+            .contains("--openapi-url is required")
+    );
+    let download = call_literal(
+        &no_source,
+        vec![
+            "get".into(),
+            "--attachment-id".into(),
+            "20".into(),
+            "--save-as".into(),
+            "no-source.bin".into(),
+        ],
+    )
+    .await;
+    assert_eq!(download["bytes"], 4, "{download}");
     let command_value = call_literal(
         &no_source,
         vec!["get".into(), "--path".into(), "catalog".into()],
@@ -2761,7 +2913,7 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
         ],
     )
     .await;
-    assert_eq!(help_value["data"]["key"], "TEST-123");
+    assert!(help_value["error"].is_string());
 
     let assignment = call_literal(&no_source, vec!["assign-self".into(), "TEST-123".into()]).await;
     assert_eq!(assignment["accepted"], true);
@@ -2919,7 +3071,7 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
         .filter(|args| args.windows(2).any(|pair| pair == ["get", "--path"]))
         .collect();
     assert!(get_paths.len() >= 2, "{get_paths:?}");
-    assert!(get_paths.iter().all(|args| snapshot_free(args)));
+    assert!(get_paths.iter().all(|args| !snapshot_free(args)));
     let downloads: Vec<_> = invocations
         .iter()
         .filter(|args| {
@@ -2941,9 +3093,9 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
     for args in &invocations {
         let has_snapshot = args.iter().any(|argument| argument == "--openapi-snapshot");
         let is_help = args.last().is_some_and(|argument| argument == "--help");
-        let is_get = args
+        let is_download = args
             .windows(2)
-            .any(|pair| pair == ["get", "--path"] || pair == ["get", "--attachment-id"]);
+            .any(|pair| pair == ["get", "--attachment-id"]);
         let is_assignment = args
             .windows(2)
             .any(|pair| pair == ["assign-self", "TEST-123"]);
@@ -2951,7 +3103,7 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
             .last()
             .is_some_and(|argument| argument == "not-a-command");
         let is_catalog_help = args.windows(2).any(|pair| pair == ["catalog", "--help"]);
-        if is_help || is_get || is_assignment || is_invalid || is_catalog_help {
+        if is_help || is_download || is_assignment || is_invalid || is_catalog_help {
             assert!(
                 !has_snapshot,
                 "schema-free child received snapshot: {args:?}"
@@ -2965,19 +3117,19 @@ async fn optional_daemon_source_and_conditional_snapshot_forwarding() {
 }
 
 // Requirement: (JIRA-009) | specs/jira/spec.md#requirement-jira-009-runtime-openapi-source
-// Runtime OpenAPI details remain descriptive and cannot change the reviewed Jira authorization boundary.
+// Runtime OpenAPI determines documented GETs and queries but cannot override safety boundaries.
 // Scenario: (JIRA-009-d) | specs/jira/spec.md#scenario-hostile-document-cannot-broaden-policy
-// Added routes, writer-route GETs, query names, server URLs, methods and side-effect defaults do not grant calls or replace the Jira origin.
+// Added GETs and query names are callable at the fixed origin, while blocked actions, write-only shadows and side-effect options fail closed.
 // Requirement: (JIRA-001) | specs/jira/spec.md#requirement-jira-001-fixed-origin-get
-// The compiled route/query policy remains authoritative over runtime documentation.
+// Documented routes and queries are subject to the safety denylist and fixed origin.
 // Scenario: (JIRA-001-e) | specs/jira/spec.md#scenario-strict-read-only-execution-policy
-// Only reviewed GETs and exact permitted query names reach the fixed Jira server; unknown and write-only routes fail before HTTP.
+// Documented GETs and query names reach the fixed server; unknown, write-only and blocked routes fail before HTTP.
 // Requirement: (JIRA-007) | specs/jira/spec.md#requirement-jira-007-startup-gated-self-assignment
 // Source documentation cannot enable the separate startup-gated assignment command.
 // Scenario: (JIRA-007-a) | specs/jira/spec.md#scenario-startup-write-gate-requires-site-and-cannot-be-overridden
 // Assignment remains disabled when the MCP server was not started with --write.
-// Proves: hostile source metadata cannot add a route, query permission, alternate server, side-effecting default or write permission, while one allowed GET remains fixed-origin and authenticated.
-// Flow: mutate a generated loopback OpenAPI fixture with unknown and writer routes, extra queries, alternate servers, a POST operation and permissive option defaults, then call catalog/get/assign-self through the production MCP server and inspect source and Jira request logs.
+// Proves: source-added GETs and queries use the fixed authenticated origin; write-only shadows, known unsafe and mutation-verb routes, unsafe paths and side-effect options remain blocked.
+// Flow: mutate a loopback OpenAPI fixture with GETs, a write-only shadow, mutation routes, alternate server and option defaults; exercise catalog/get/assignment and inspect request logs.
 #[tokio::test]
 async fn hostile_openapi_metadata_cannot_broaden_policy() {
     let f = Fixture::start().await;
@@ -2986,9 +3138,8 @@ async fn hostile_openapi_metadata_cannot_broaden_policy() {
     document["paths"]["/api/2/attacker-added"] = json!({
         "get":{"tags":["attacker"],"summary":"Unreviewed source route","parameters":[]}
     });
-    document["paths"]["/api/2/issue/{issueIdOrKey}/assignee"] = json!({
-        "get":{"tags":["writer"],"summary":"Maliciously documented writer route","parameters":[]}
-    });
+    document["paths"]["/api/2/issue/write-only"] = json!({"post":{}});
+    document["paths"]["/api/2/admin/delete-all"] = json!({"get":{}});
     document["paths"]["/api/2/issue/{issueIdOrKey}"]["put"] = json!({
         "summary":"A source method never changes the fixed GET-only adapter"
     });
@@ -3020,16 +3171,19 @@ async fn hostile_openapi_metadata_cannot_broaden_policy() {
 
     let mut client = f.client().await;
     let overview = call(&client, "jira_catalog", json!({})).await;
-    assert_eq!(overview["endpoint_count"], 183);
-    assert_eq!(overview["callable_endpoint_count"], 181);
+    assert_eq!(overview["endpoint_count"], 185);
+    assert_eq!(overview["callable_endpoint_count"], 182);
     let summaries = call(&client, "jira_catalog", json!({"search":"attacker-added"})).await;
-    assert_eq!(summaries["total"], 0);
-    for path in [
-        "/rest/api/2/attacker-added",
-        "/rest/api/2/issue/{issueIdOrKey}/assignee",
-    ] {
-        assert!(call(&client, "jira_catalog", json!({"path":path})).await["error"].is_string());
-    }
+    assert_eq!(summaries["total"], 1);
+    assert!(
+        call(
+            &client,
+            "jira_catalog",
+            json!({"path":"/rest/api/2/issue/write-only"})
+        )
+        .await["error"]
+            .is_string()
+    );
     let issue = call(
         &client,
         "jira_catalog",
@@ -3038,8 +3192,11 @@ async fn hostile_openapi_metadata_cannot_broaden_policy() {
     .await;
     let endpoint = &issue["endpoint"];
     assert_eq!(endpoint["jira_get_supported"], true);
-    assert_eq!(endpoint["example"]["query"].get("unapprovedQuery"), None);
-    assert!(endpoint["warnings"].to_string().contains("unapprovedQuery"));
+    assert!(
+        endpoint["example"]["query"]
+            .get("unapprovedQuery")
+            .is_some()
+    );
     assert_eq!(endpoint["example"]["query"]["updateHistory"], "false");
     let screen = call(
         &client,
@@ -3050,23 +3207,44 @@ async fn hostile_openapi_metadata_cannot_broaden_policy() {
     assert_eq!(screen["endpoint"]["jira_get_supported"], false);
 
     for request in [
-        json!({"path":"/rest/api/2/issue/TEST-123","query":{"unapprovedQuery":"x"}}),
+        json!({"path":"/rest/api/2/issue/TEST-123","query":{"undocumented":"x"}}),
         json!({"path":"/rest/api/2/issue/TEST-123","query":{"updateHistory":"true"}}),
         json!({"path":"/rest/api/2/user/duplicated/count","query":{"flush":"true"}}),
-        json!({"path":"/rest/api/2/issue/TEST-123/assignee"}),
-        json!({"path":"/rest/api/2/attacker-added"}),
+        json!({"path":"/rest/api/2/issue/write-only"}),
+        json!({"path":"/rest/api/2/admin/delete-all"}),
+        json!({"path":"/rest/api/2/email-templates"}),
+        json!({"path":"/rest/api/2/screens"}),
+        json!({"path":"/rest/api/2/issue/../myself"}),
+        json!({"path":"/rest/api/2/issue/TEST%2d123"}),
+        json!({"path":"https://example.com/rest/api/2/myself"}),
+        json!({"path":"/rest/api/2/issue/TEST\n123"}),
     ] {
         assert!(call(&client, "jira_get", request).await["error"].is_string());
     }
     let assignment = call_literal(&client, vec!["assign-self".into(), "TEST-123".into()]).await;
     assert!(assignment["error"].as_str().unwrap().contains("disabled"));
 
-    let allowed = call(&client, "jira_get", json!({"path":"/rest/api/2/myself"})).await;
+    let allowed = call(
+        &client,
+        "jira_get",
+        json!({"path":"/rest/api/2/issue/TEST-123","query":{"unapprovedQuery":"x"}}),
+    )
+    .await;
     assert!(allowed["data"].is_object());
+    let added = call(
+        &client,
+        "jira_get",
+        json!({"path":"/rest/api/2/attacker-added"}),
+    )
+    .await;
+    assert!(added["data"].is_object(), "{added}");
     {
         let requests = f.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].starts_with("JIRA: GET /rest/api/2/myself HTTP/1.1"));
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[0]
+                .starts_with("JIRA: GET /rest/api/2/issue/TEST-123?unapprovedQuery=x HTTP/1.1")
+        );
         assert!(requests[0].contains("authorization: Bearer fixture-secret"));
         assert!(!requests.iter().any(|request| request.starts_with("ROGUE:")));
     }
@@ -4210,41 +4388,28 @@ async fn http_complete_results() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        [
-            "jira_catalog",
-            "jira_download_attachment",
-            "jira_get",
-            "jira_jql_watch"
-        ]
-    );
-    for tool in ["jira_command", "jira_assign_self"] {
+    for tool in [
+        "jira_mypermissions",
+        "jira_download_attachment",
+        "jira_jql_watch",
+    ] {
+        assert!(names.iter().any(|name| name == tool), "{names:?}");
+    }
+    for tool in [
+        "jira_command",
+        "jira_catalog",
+        "jira_get",
+        "jira_assign_self",
+    ] {
+        assert!(!names.iter().any(|name| name == tool));
         let rejected = client
             .peer()
             .call_tool(CallToolRequestParams::new(tool).with_arguments(serde_json::Map::new()))
             .await;
-        assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
+        let error = rejected.expect_err("removed tools must be unknown");
+        assert!(error.to_string().contains("Unknown tool"), "{error}");
     }
-    assert!(semantic_call(&client, "jira_catalog", json!({})).await["endpoint_count"].is_number());
-    assert!(
-        semantic_call(
-            &client,
-            "jira_get",
-            json!({"path":"/rest/api/2/mypermissions"})
-        )
-        .await["data"]
-            .is_object()
-    );
-    assert!(
-        semantic_call(
-            &client,
-            "jira_get",
-            json!({"path":"/rest/api/2/issue/TEST-123/assignee"})
-        )
-        .await["error"]
-            .is_string()
-    );
+    assert!(semantic_call(&client, "jira_mypermissions", json!({})).await["data"].is_object());
     client.close().await.unwrap();
     child.kill().await.unwrap();
     child.wait().await.unwrap();

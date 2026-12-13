@@ -67,6 +67,7 @@ daemon-only. MCP calls cannot change the pinned startup configuration.
 | `--gerrit-site <URL>` | Not set | Bare HTTPS origin without userinfo, context path, query or fragment. Omit for offline catalog mode; when set, startup requires `GERRIT_USERNAME` (1–1024 printable non-space ASCII bytes without `:`) and `GERRIT_HTTP_PASSWORD` (1–8192 printable non-space ASCII bytes). |
 | `--gerrit-ca-cert <PATH>` | Not set | Additional trusted PEM CA; requires `--gerrit-site`, and TLS/hostname verification stays enabled. |
 | `--timeout-seconds <SECONDS>` | `300` | Request and response-draining deadline in seconds; accepts `1`–`1800`. |
+| `--tool-mode <direct\|codemode>` | `direct` | Select the CLI command adapter or per-endpoint JSON tools at startup. |
 | `--help`, `-h` | Built in | Print daemon usage and exit. |
 
 ## Discover and read
@@ -75,7 +76,8 @@ daemon-only. MCP calls cannot change the pinned startup configuration.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `gerrit_command` | The single MCP tool; accepts a literal `args` array for the companion CLI. |
+| MCP direct | `gerrit_command` | The single direct-mode tool; accepts a literal `args` array for the companion CLI. |
+| MCP codemode | Per-endpoint tools, e.g. `gerrit_changes` | Discover schemas with MCP tools/list; call with endpoint path/query parameters. |
 | Native CLI | `catalog` | Offline progressive route catalog; summary filters/paging use `--search`, `--category`, `--offset` and `--limit` (limit defaults to 20, range 1–50; follow `next_offset` with the same filters), or exact `--path` alone. |
 | Native CLI | `get` | Read-only GET for an exact template using `--path`, repeated raw `--path-parameter KEY=VALUE`, and repeated raw `--query KEY=VALUE`; requires a configured site and both startup credentials. |
 | Native CLI | `check-config` | Check the configured origin, credentials and CA without network access. |
@@ -86,9 +88,12 @@ pair. At startup, the adapter selects the first eligible matching `gerrit-cli`
 in the server process's inherited `PATH` order, then falls back to the matching
 CLI beside the actual `gerrit-rest-mcp` executable (including `.exe`) only if
 none qualifies. A `PATH` match takes precedence, so use trusted server `PATH`
-entries. For MCP CLI help, call `{"args":["--help"]}`. Native CLI stdout is complete YAML; MCP reports the real
-exit status/stdout/stderr. Old
-`gerrit_catalog`/`gerrit_get` tools are removed. Reconnect and migrate callers.
+entries. For MCP CLI help, call `{"args":["--help"]}`. Native CLI stdout is complete YAML; direct mode reports the real
+exit status/stdout/stderr. With `--tool-mode codemode`, curated GET endpoints
+become individual tools returning bounded JSON; for example, call
+`gerrit_changes` with `{"q":"status:open","n":"25","S":"0"}`. Codemode
+omits `gerrit_command` and the old `gerrit_catalog`/`gerrit_get` tools; both
+modes enforce the same route and parameter policy. Reconnect and migrate callers.
 See the
 [shared contract](../cmd-mcp/README.md#cli-first-services).
 
@@ -156,7 +161,7 @@ edits, patch/content downloads or write actions are exposed.
 
 Gerrit's `)]}'` XSSI line (LF or CRLF) is removed before JSON decoding; plain
 JSON is accepted too. Complete decoded results appear under `data` as readable
-YAML. Credentials (username, password, combined pair, Base64 pair and Basic header)
+YAML in direct mode and CLI output, or JSON in codemode. Credentials (username, password, combined pair, Base64 pair and Basic header)
 are redacted in decoded strings and keys, including JSON-escaped occurrences.
 Overflow diagnostics match literal and once-decoded JSON interpretations against
 untouched input, then mask the union of their source spans. This protects both

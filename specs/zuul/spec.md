@@ -93,14 +93,14 @@ The server SHALL support default MCP stdio and optional loopback-only unauthenti
 - **Tests:** [`startup_validation`](../../zuul-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (ZUUL-004-b) HTTP client sessions
-- **WHEN** two clients connect to loopback `/mcp` and one closes
-- **THEN** both receive the single command adapter and complete CLI results, and the remaining client continues using its independent session
+- **WHEN** clients connect to loopback `/mcp` in direct and codemode, and a direct client closes
+- **THEN** direct clients receive the command adapter and complete CLI results and the remaining independent session stays usable; codemode exposes endpoint tools with JSON results and rejects the command, generic catalog/get and unapproved operations
 - **Implementation:** [`main`](../../zuul-rest-mcp/src/main.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
 - **Tests:** [`http_client_sessions`](../../zuul-rest-mcp/tests/e2e.rs)
 
 ### Requirement: ZUUL-005 CLI frontends
 
-The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration; codemode follows CMD-017.
+The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with path and query parameters, not `zuul_command`, `zuul_catalog` or `zuul_get`; their JSON results and authorization follow CMD-017.
 
 #### Scenario: (ZUUL-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials
