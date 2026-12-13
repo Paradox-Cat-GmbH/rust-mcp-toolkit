@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The `jira` capability provides fixed-origin REST v2 GET (including safe attachment
+The `jira` capability provides fixed-origin OpenAPI-derived REST GET (including safe attachment
 downloads), a progressive catalog backed by an administrator-configured OpenAPI
 startup snapshot, and one startup-gated self-assignment operation through a native
 CLI and one MCP command adapter, returning complete redacted results for self-hosted
@@ -37,13 +37,13 @@ It replaces the Cloud-only ACLI wrapper; no ACLI installation or CLI login is ne
 The CLI `get` command SHALL issue GET only to the startup-configured bare HTTPS Jira origin.
 Bearer authentication SHALL use only environment `JIRA_API_TOKEN`, never caller
 credentials or headers. Requests SHALL accept either a relative unencoded
-`/rest/api/2/` path and structured query parameters, or attachment download mode.
-Execution SHALL allow only core GET routes and query parameters in the compiled
-reviewed policy; runtime OpenAPI metadata SHALL NOT authorize requests. Unknown
+`/rest/` path and structured query parameters, or attachment download mode.
+Execution SHALL allow documented GET routes and query parameters from the configured
+OpenAPI source, subject to the safety denylist and path validation. Unknown
 routes/queries and more-specific write-only
 routes SHALL fail before HTTP, rather than falling through a generic GET
 placeholder. The email-template ZIP creation GET and ambiguous screens GET
-SHALL be blocked. Callers SHALL NOT select a method, request body, command or
+and mutation-verb action routes SHALL be blocked. Callers SHALL NOT select a method, request body, command or
 override headers. The wrapper cannot control Jira access logs or internal read
 caches; local attachment file creation remains intentional.
 URLs, traversal, ambiguous encodings, other methods, unknown fields and mixed
@@ -161,12 +161,15 @@ platforms SHALL fail closed rather than falling back to unsafe filesystem writes
 In direct mode the server SHALL expose exactly two MCP tools: `jira_command`, forwarding literal
 CLI arguments to native `get`, `catalog` and the separately startup-gated
 `assign-self` command, and `jira_jql_watch`, a typed object-schema control for
-read-only JQL watches. There SHALL be no inspection, ACLI or separate MCP download
-tool. Codemode is governed by CMD-017. The catalog SHALL use a required administrator-configured OpenAPI 3.x JSON
-document for endpoint metadata, not Agile/auth families, plugins or live account
-permissions. Its bounded nonempty `info.version` SHALL be reported as document
-metadata only; execution authorization SHALL remain the reviewed Jira 10.3.26
-core REST v2 policy. No arguments SHALL return a compact overview including categories,
+read-only JQL watches. There SHALL be no inspection or ACLI tool. Codemode SHALL
+expose dynamically generated per-endpoint GET tools from the configured source,
+`jira_download_attachment` and `jira_jql_watch`, plus `jira_assign_self` only with
+`--write`; `jira_command`, `jira_catalog` and `jira_get` SHALL be unknown tools.
+Without a source there are no endpoint tools. The catalog SHALL use a required
+administrator-configured OpenAPI 3.x JSON document for endpoint metadata and GET
+authorization, not live account permissions. Its bounded nonempty `info.version`
+SHALL be reported as document metadata only, not a live-version or compatibility
+claim. No arguments SHALL return a compact overview including categories,
 authentication/site restrictions, examples, pagination and download syntax.
 Search/category queries SHALL return bounded paginated summaries; exact endpoint
 templates SHALL return parameters, usage examples and pagination guidance,
@@ -199,10 +202,10 @@ projections or change caller defaults.
 - **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (JIRA-003-b) Search and exact endpoint details
-- **WHEN** a client searches summaries, follows pagination or requests an exact endpoint template from the pinned source snapshot
-- **THEN** it receives only reviewed GET templates present in that document, with bounded matching pages, fixed policy callability/block status, source parameters/descriptions/flags, safe examples and explicit warnings; the current reviewed inventory remains 183 GETs and 181 eligible reads, while unknown/no-GET templates and invalid modes/limits fail explicitly
-- **Implementation:** [`respond`](../../jira-rest-mcp/src/catalog.rs)
-- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs)
+- **WHEN** a client searches summaries, follows pagination, requests an exact endpoint template, or discovers and calls codemode tools from the pinned source snapshot
+- **THEN** it receives documented GET templates with bounded matching pages, denylist callability/block status, source parameters/descriptions/flags, safe examples and explicit warnings; unknown/no-GET templates and invalid modes/limits fail explicitly. Codemode exposes callable endpoint tools and gated special tools, rejects removed generic tools as unknown and applies the same safety policy
+- **Implementation:** [`respond`](../../jira-rest-mcp/src/catalog.rs), [`Wrapper`](../../jira-rest-mcp/src/lib.rs)
+- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (JIRA-003-c) Endpoint specific query and inspection guidance
 - **WHEN** clients request exact issue, search, custom-field, comment, serverInfo, JQL autocomplete/suggestion or user-search catalog paths
@@ -224,7 +227,7 @@ watch request. Supported downloads resolve and pin the effective root at startup
 (server cwd by default, explicit override). Invalid roots SHALL fail startup with
 clear errors. Catalog-only mode SHALL NOT open a download root. A configured
 OpenAPI source SHALL be fetched and validated once at daemon startup; the source
-is optional for schema-free command and JQL-watch use, while catalog requests
+is optional for schema-free command and JQL-watch use, while GET and catalog requests
 without it SHALL fail clearly. Clients share the configured account, optional
 write permission and root; loopback is not authentication.
 
@@ -275,19 +278,19 @@ overflow returns an explicit incomplete error with a redacted tail.
 
 ### Requirement: JIRA-006 CLI frontends
 
-The package SHALL ship `jira-cli` beside `jira-rest-mcp`, exposing offline top-level/command help, a progressive catalog requiring `--openapi-url`, allowlisted GET/download commands and the startup-gated `assign-self ISSUE` command; the latter operations SHALL NOT require or load an OpenAPI source. In direct mode MCP SHALL expose one lean `jira_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration, including the write gate and an optional pinned OpenAPI snapshot supplied only to schema-consuming commands; codemode follows CMD-017. It SHALL separately expose the daemon-only, object-schema `jira_jql_watch` tool in both modes; native CLI arguments SHALL NOT add watch controls. The pinned download-directory capability SHALL transfer to subprocesses without reopening its pathname. Cancellation SHALL request bounded cooperative cleanup before forced termination; owned partial cleanup SHALL preserve known replacements.
+The package SHALL ship `jira-cli` beside `jira-rest-mcp`, exposing offline top-level/command help, a progressive catalog and GET requiring `--openapi-url`, attachment downloads and the startup-gated `assign-self ISSUE` command; downloads and assignment SHALL NOT require or load an OpenAPI source. In direct mode MCP SHALL expose one lean `jira_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration, including the write gate and an optional pinned OpenAPI snapshot supplied only to schema-consuming commands; codemode follows CMD-017. It SHALL separately expose the daemon-only, object-schema `jira_jql_watch` tool in both modes; native CLI arguments SHALL NOT add watch controls. The pinned download-directory capability SHALL transfer to subprocesses without reopening its pathname. Cancellation SHALL request bounded cooperative cleanup before forced termination; owned partial cleanup SHALL preserve known replacements.
 
 #### Scenario: (JIRA-006-a) CLI and MCP command interfaces
 - **WHEN** clients use native top-level/command help without a source URL, then use a configured catalog or the MCP command adapter
 - **THEN** help works offline, normal catalog execution uses the required document source, native/MCP payloads agree, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
-- **Implementation:** [CLI and adapter](../../jira-rest-mcp/src/lib.rs), [Shared wrapper](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [CLI contract](../../jira-rest-mcp/tests/cli.rs)
+- **Implementation:** [`Config`](../../jira-rest-mcp/src/lib.rs), [`CliWrapper`](../../cmd-mcp/src/cli_wrapper.rs)
+- **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/cli.rs)
 
 #### Scenario: (JIRA-006-b) Cancel writer CLI safely
 - **WHEN** clients cancel actual MCP requests after a native download creates a partial destination, including when its basename is replaced
 - **THEN** the connection closes promptly, owned partials are removed, known replacements remain untouched, and subsequent downloads succeed
-- **Implementation:** [Cooperative lifecycle](../../cmd-mcp/src/cli_cancel.rs), [Owned cleanup](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [Cancellation cleanup](../../jira-rest-mcp/tests/e2e.rs)
+- **Implementation:** [`cancellable_cli`](../../cmd-mcp/src/cli_cancel.rs), [`Pending`](../../jira-rest-mcp/src/download.rs)
+- **Tests:** [`cancel_active_cli_download_safely`](../../jira-rest-mcp/tests/e2e.rs)
 
 ### Requirement: JIRA-007 Startup-gated self-assignment
 
@@ -478,7 +481,7 @@ guarantee. Jira issue content is untrusted data.
 #### Scenario: (JIRA-008-a) Request validation and fixed targeting
 - **WHEN** a caller lists tools, supplies an unknown action, missing or extra watch field, creates without startup Jira configuration, creates a valid quoted-JQL watch, or its initial search response has colliding redacted keys
 - **THEN** discovery returns the compatible flat schema with action guidance and bounds; malformed controls and unconfigured creation fail without a Jira search, a valid watch uses the startup-authenticated fixed origin and summary projection and returns a token-redacted summary, and a collision aborts creation without partial matches or sensitive diagnostics
-- **Implementation:** [`WatchAction`](../../jira-rest-mcp/src/jql_watch/api.rs), [fixed search](../../jira-rest-mcp/src/rest/jql.rs), [daemon](../../jira-rest-mcp/src/lib.rs)
+- **Implementation:** [`WatchAction`](../../jira-rest-mcp/src/jql_watch/api.rs), [`Jira::jql_search_page`](../../jira-rest-mcp/src/rest/jql.rs), [`Wrapper`](../../jira-rest-mcp/src/lib.rs)
 - **Tests:** [`request_validation_and_fixed_targeting`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-b) Initial paginated snapshot and independent watches
@@ -502,13 +505,13 @@ guarantee. Jira issue content is untrusted data.
 #### Scenario: (JIRA-008-e) Events catalog and correlated delivery
 - **WHEN** an opted-in client discovers the server, lists `jira.issue.matched` and streams after a watch gains a new issue
 - **THEN** discovery advertises the Events extension, the single push descriptor requires UUID `watch_id`, and its payload schema requires `watch_id`, nested `issue` fields `id`/`key`/`summary`, and `matched_at`; new-match notifications carry the complete nested issue payload and subscription correlation
-- **Implementation:** [`Events catalog and stream`](../../jira-rest-mcp/src/jql_watch/events.rs), [shared Events driver](../../watch-support/src/stream.rs)
+- **Implementation:** [`event_catalog`](../../jira-rest-mcp/src/jql_watch/events.rs), [`stream`](../../watch-support/src/stream.rs)
 - **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-f) Stream disconnect and process-owned lifecycle
 - **WHEN** a client cancels an stdio Events request, sends a separate HTTP `notifications/cancelled` or deletes its initialized session while an Events POST/SSE response remains open, disconnects that response, reconnects from another session, or the daemon shuts down with a stream active
 - **THEN** stdio cancellation releases only its Events lease and leaves the process-owned watch active; separate HTTP cancellation and session deletion leave the originating stream active; disconnecting that response releases only its lease; the watch remains visible and polling while disconnected, queued events can be delivered after reacquisition through the originating `events/stream` POST/SSE response, and shutdown stops further polls
-- **Implementation:** [`JqlWatchRegistry`](../../jira-rest-mcp/src/jql_watch/registry.rs), [daemon transport shutdown](../../jira-rest-mcp/src/transport.rs)
+- **Implementation:** [`JqlWatchRegistry`](../../jira-rest-mcp/src/jql_watch/registry.rs), [`shutdown_on_exit`](../../jira-rest-mcp/src/transport.rs)
 - **Tests:** [`http_sessions_preserve_watches_and_shutdown_cleanly`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`replacement_cancellation_and_fresh_baselines`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-g) Replacement cancellation and fresh baselines
@@ -528,18 +531,18 @@ guarantee. Jira issue content is untrusted data.
 The administrator's `--openapi-url` SHALL be optional globally, with no default
 source. Native top-level and command help SHALL work without the URL, credentials
 or network access and SHALL NOT fetch or parse a document. Native `catalog` SHALL
-require a source; `get`/download and `assign-self` SHALL never load, parse or fetch
+require a source, as SHALL path-mode `get`; attachment download and `assign-self` SHALL never load, parse or fetch
 one, even when a URL or internal snapshot path is supplied. Native `check-config`
 SHALL validate a configured document and otherwise perform the existing
 configuration checks only. The MCP parent SHALL fetch and validate a configured
 source once before serving, then retain the bounded bytes in a private temporary
 snapshot for the full wrapper/session lifetime. With no source it SHALL still
-serve schema-free command and JQL-watch features, and catalog requests SHALL fail
+serve schema-free command and JQL-watch features, and catalog and path GET requests SHALL fail
 clearly for lack of a source. The source URL SHALL NOT be passed in child
 arguments or returned in catalog data, diagnostics or command output. The hidden
 `--openapi-snapshot` companion option SHALL read only the local snapshot;
 `jira-rest-mcp` SHALL reject that internal option, and MCP requests SHALL NOT
-override either the URL or snapshot path. Configured-source `catalog` and
+override either the URL or snapshot path. Configured-source `get`, `catalog` and
 `check-config` children SHALL receive and parse the pinned snapshot without
 refetching the URL. Schema-free commands, help and invalid requests SHALL NOT
 receive the snapshot flag/path. Changes at the remote URL SHALL take effect only
@@ -566,22 +569,19 @@ expanded-metadata projection exceeding 8 MiB SHALL fail before the catalog makes
 owned copies of source parameter objects. Source parameters SHALL remain borrowed
 until that aggregate bound is checked.
 
-The document SHALL supply display metadata only. Catalog rendering SHALL intersect
-source paths with the reviewed Jira GET templates and derive callability and block
-reasons only from the compiled reviewed policy. OpenAPI `servers`, methods,
-additional routes, query names, missing write-only shadows, defaults or
-documentation-version changes SHALL NOT grant calls, select/replace the Jira
-origin, weaken `updateHistory`/`flush` safeguards or enable assignment. Generated
-query examples SHALL include only parameters permitted by the reviewed policy;
-other documented query parameters SHALL be warnings and remain rejected by
-`jira_get`. The displayed `info.version` SHALL be explicitly described as source
-metadata only; execution authorization remains the reviewed Jira 10.3.26 policy,
-and the version SHALL NOT claim live server discovery or a new supported API.
+The document SHALL supply GET routes and permitted query names under `/rest/`,
+subject to path safety checks, the known mutating-GET and mutation-verb denylist,
+and more-specific non-GET route precedence. OpenAPI `servers`, defaults and
+documentation-version changes SHALL NOT select/replace the Jira origin, weaken
+`updateHistory`/`flush` safeguards or enable assignment. Generated query examples
+SHALL use documented parameters, with the two side-effect options set to false.
+The displayed `info.version` SHALL be source metadata, not live server discovery
+or a supported-API promise. Administrators must choose a trustworthy source.
 
 #### Scenario: (JIRA-009-a) Help and required OpenAPI URL
 - **WHEN** a native CLI or daemon requests top-level/command help without a source URL, or a native CLI requests catalog without `--openapi-url`
 - **THEN** help succeeds without fetching a document, while catalog fails clearly with the required-source diagnostic and no network request
-- **Implementation:** [`Config` and CLI entry points](../../jira-rest-mcp/src/lib.rs)
+- **Implementation:** [`Config`](../../jira-rest-mcp/src/lib.rs), [`run_native`](../../jira-rest-mcp/src/startup.rs)
 - **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/cli.rs)
 
 #### Scenario: (JIRA-009-b) MCP pins one startup document snapshot
@@ -598,18 +598,18 @@ and the version SHALL NOT claim live server discovery or a new supported API.
 
 #### Scenario: (JIRA-009-d) Hostile document cannot broaden policy
 - **WHEN** the source adds unknown or writer routes, extra query names, alternate servers, methods or permissive side-effect defaults
-- **THEN** only reviewed templates are rendered, source-only parameters are warned about but omitted from examples and rejected, policy-blocked/write-only routes remain unsupported, the fixed Jira origin and safe-option gates remain unchanged, and assignment remains disabled without startup `--write`
-- **Implementation:** [`catalog`](../../jira-rest-mcp/src/catalog.rs), [`policy`](../../jira-rest-mcp/src/policy.rs), [`Jira::get`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`hostile_openapi_metadata_cannot_broaden_policy`](../../jira-rest-mcp/tests/e2e.rs)
+- **THEN** documented GETs and query names may be called at the fixed origin, while denylisted actions, write-only shadows, unsafe paths and enabled side-effect options fail before Jira traffic, and assignment remains disabled without startup `--write`
+- **Implementation:** [`Catalog::from_bytes`](../../jira-rest-mcp/src/catalog.rs), [`authorize_get`](../../jira-rest-mcp/src/policy.rs), [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs)
+- **Tests:** [`hostile_openapi_metadata_cannot_broaden_policy`](../../jira-rest-mcp/tests/e2e.rs), [`dynamic_openapi_routes_and_tools`](../../jira-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (JIRA-009-e) Schema-free native commands skip OpenAPI
-- **WHEN** native help, GET/download, self-assignment or `check-config` runs without a source, or a schema-free command receives an unreadable/malformed snapshot path or unreachable/malformed URL
-- **THEN** help and schema-free commands do not fetch, open or parse OpenAPI; source-free `check-config` remains configuration-only; catalog requires a source, and configured-source catalog/check-config reject malformed documents
+- **WHEN** native help, GET, download, self-assignment or `check-config` runs without a source or receives an invalid source
+- **THEN** help, download and assignment do not fetch, open or parse OpenAPI; source-free `check-config` remains configuration-only; GET and catalog require a source and reject invalid documents, and GET succeeds with a valid source
 - **Implementation:** [`run_native`](../../jira-rest-mcp/src/startup.rs), [`load_for_cli`](../../jira-rest-mcp/src/openapi.rs)
 - **Tests:** [`schema_free_native_commands_skip_openapi`](../../jira-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (JIRA-009-f) Optional daemon source and conditional snapshot forwarding
 - **WHEN** a daemon starts without a source or with a valid source and clients request GET, attachment download, self-assignment, JQL, catalog/check-config, help or invalid CLI arguments
-- **THEN** no-source startup serves configured GET/assignment/JQL features and configuration-only checks while catalog reports the required source; configured startup fetches once and forwards the private snapshot only to catalog/check-config children, never to GET/download/assignment/help/invalid children
+- **THEN** no-source startup serves assignment/JQL features and configuration-only checks while GET and catalog report the required source; configured startup fetches once and forwards the private snapshot to GET/catalog/check-config children, never to download/assignment/help/invalid children
 - **Implementation:** [`run_daemon`](../../jira-rest-mcp/src/startup.rs), [`CliWrapper::without_startup_option`](../../cmd-mcp/src/cli_wrapper.rs)
 - **Tests:** [`optional_daemon_source_and_conditional_snapshot_forwarding`](../../jira-rest-mcp/tests/e2e.rs)

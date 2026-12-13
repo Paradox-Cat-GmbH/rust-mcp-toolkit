@@ -1,9 +1,17 @@
 # SonarQube REST MCP
 
-`sonarqube-rest-mcp` exposes the read-only `sonarqube_command` MCP tool, backed
+In default direct mode, `sonarqube-rest-mcp` exposes the read-only `sonarqube_command` MCP tool, backed
 by `sonarqube-cli`. Install both binaries and ensure the matching CLI is on the
 server's trusted `PATH` or beside the server executable. Tool calls supply only
 an `args` array of CLI command arguments; startup settings are not tool arguments.
+
+With `--tool-mode codemode`, MCP instead exposes dynamically generated GET
+tools from the pinned startup metadata snapshot, such as
+`sonarqube_projects_search` when advertised. Discover available tools and their
+query schemas with MCP tools/list; results are bounded JSON. Codemode omits
+`sonarqube_command`, `sonarqube_catalog` and `sonarqube_get`. Without configured
+metadata there are no endpoint tools. The snapshot is discovery only: every
+GET still validates against authenticated live metadata and the same read policy.
 
 ## Setup
 
@@ -67,7 +75,7 @@ For file-level coverage, query the component tree with `metricKeys=coverage`,
 `components=my-project` and optionally `issueStatuses=OPEN`, using `p` and `ps`
 to page through results. Server versions and permissions may affect results.
 
-For an MCP call, for example, pass
+For a direct-mode MCP call, for example, pass
 `{"args":["get","--path","/api/measures/component","--query","component=my-project","--query","metricKeys=coverage"]}`.
 
 Use a user token for an account with just the permissions needed for the

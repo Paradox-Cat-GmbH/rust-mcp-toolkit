@@ -89,54 +89,29 @@ async fn tool_modes() {
         .map(|t| t.name.as_ref())
         .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["gerrit_catalog", "gerrit_get"]);
-    for (name, keys) in [
-        ("gerrit_catalog", &["cli", "endpoint_count", "error"][..]),
-        ("gerrit_get", &["data", "error"][..]),
-    ] {
-        let description = tools
-            .tools
-            .iter()
-            .find(|t| t.name == name)
-            .unwrap()
-            .description
-            .as_deref()
-            .unwrap();
-        for key in keys {
-            assert!(description.contains(key), "{description}");
-        }
+    assert_eq!(names.len(), 9);
+    assert!(names.contains(&"gerrit_changes"));
+    for name in ["gerrit_command", "gerrit_catalog", "gerrit_get"] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
     }
-    let catalog = code_call(&client, "gerrit_catalog", json!({})).await;
-    assert!(catalog["cli"].get("tool").is_none());
-    assert_eq!(
-        catalog["cli"]["codemode_tools"],
-        json!({"catalog":"gerrit_catalog", "get":"gerrit_get"})
-    );
-    assert!(!catalog.to_string().contains("gerrit_command"));
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("gerrit_command").with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        code_call(
-            &client,
-            "gerrit_catalog",
-            json!({"search":"-missing", "limit":1})
-        )
-        .await["total"],
-        0
-    );
-    let data = code_call(&client, "gerrit_get", json!({"path":"/projects/{project_name}/branches/", "path_parameters":{"project_name":"org/repo"}, "query":{"n":"2","S":"0"}})).await;
-    assert!(data["data"].is_object());
     let data = code_call(
         &client,
-        "gerrit_get",
-        json!({"path":"/changes/", "query":{"q":"-a=b","n":"2","S":"0"}}),
+        "gerrit_projects_branches",
+        json!({"project_name":"org/repo", "n":"2","S":"0"}),
+    )
+    .await;
+    assert!(data["data"].is_object());
+    assert!(f.requests.lock().unwrap()[0].contains("/a/projects/org%2Frepo/branches/"));
+    let data = code_call(
+        &client,
+        "gerrit_changes",
+        json!({"q":"-a=b","n":"2","S":"0"}),
     )
     .await;
     assert!(data["data"].is_object());
@@ -147,27 +122,35 @@ async fn tool_modes() {
     ))
     .unwrap();
     assert_eq!(url.query_pairs().find(|(k, _)| k == "q").unwrap().1, "-a=b");
-    for args in [
-        json!({"path":"/changes/{change_id}/submit"}),
-        json!({"path":"/config/server/version", "query":{"unknown":"x"}}),
-        json!({"path":"/config/server/version", "query":{"x=y":"z"}}),
-    ] {
-        let failure = code_call(&client, "gerrit_get", args).await;
-        assert!(failure["error"].is_string());
-        assert!(failure.get("output").is_none());
+    let failure = code_call(
+        &client,
+        "gerrit_projects_branches",
+        json!({"project_name":"../bad", "n":"2", "S":"0"}),
+    )
+    .await;
+    assert!(failure["error"].is_string());
+    for args in [json!({"unknown":"x"}), json!({"x=y":"z"})] {
+        assert!(
+            client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new("gerrit_config_server_version")
+                        .with_arguments(args.as_object().unwrap().clone())
+                )
+                .await
+                .is_err()
+        );
     }
-    let unknown = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("gerrit_get").with_arguments(
-                json!({"path":"/config/server/version","extra":true})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await;
-    assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
+    assert!(
+        client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("gerrit_changes")
+                    .with_arguments(json!({"q":"x"}).as_object().unwrap().clone())
+            )
+            .await
+            .is_err()
+    );
     assert_eq!(f.requests.lock().unwrap().len(), 2);
     client.close().await.unwrap();
 }
@@ -1065,31 +1048,31 @@ async fn http_client_sessions() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["gerrit_catalog", "gerrit_get"]);
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("gerrit_command").with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert!(code_call(&client, "gerrit_catalog", json!({})).await["endpoint_count"].is_number());
+    assert_eq!(names.len(), 9);
+    assert!(names.contains(&"gerrit_config_server_version".to_string()));
+    for name in [
+        "gerrit_command",
+        "gerrit_catalog",
+        "gerrit_get",
+        "gerrit_changes_submit",
+    ] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
+    }
     assert_eq!(
-        code_call(
-            &client,
-            "gerrit_get",
-            json!({"path":"/config/server/version"})
-        )
-        .await["data"],
+        code_call(&client, "gerrit_config_server_version", json!({})).await["data"],
         "3.13.0-fixture"
     );
     assert!(
         code_call(
             &client,
-            "gerrit_get",
-            json!({"path":"/changes/{change_id}/submit"})
+            "gerrit_projects_branches",
+            json!({"project_name":"../bad", "n":"2", "S":"0"})
         )
         .await["error"]
             .is_string()

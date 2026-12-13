@@ -91,6 +91,39 @@ const ENDPOINTS: &[Endpoint] = &[
     },
 ];
 
+pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
+    let specs = ENDPOINTS
+        .iter()
+        .map(|endpoint| cmd_mcp::RestEndpointToolSpec {
+            path_template: endpoint.path.to_string(),
+            operation_id: None,
+            description: endpoint.summary.to_string(),
+            path_params: cmd_mcp::extract_path_params(endpoint.path)
+                .into_iter()
+                .map(|name| cmd_mcp::RestEndpointParam {
+                    name,
+                    description: None,
+                    required: true,
+                    schema: None,
+                })
+                .collect(),
+            query_params: endpoint
+                .query
+                .iter()
+                .map(|name| cmd_mcp::RestEndpointParam {
+                    name: (*name).to_string(),
+                    description: None,
+                    required: endpoint.list && matches!(*name, "n" | "S")
+                        || endpoint.path == "/changes/" && *name == "q",
+                    schema: None,
+                })
+                .collect(),
+            strip_prefixes: &["/"],
+        })
+        .collect();
+    cmd_mcp::RestToolRegistry::build("gerrit", specs)
+}
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {

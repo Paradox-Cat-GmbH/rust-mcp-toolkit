@@ -87,14 +87,14 @@ Default MCP stdio and optional loopback-only unauthenticated Streamable HTTP at 
 - **Tests:** [`startup_validation`](../../gerrit-rest-mcp/tests/e2e.rs), [`credential_byte_boundaries`](../../gerrit-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (GERRIT-004-b) HTTP client sessions
-- **WHEN** two clients connect to loopback /mcp and one closes
-- **THEN** both receive the single command adapter and complete CLI results and the remaining client's independent session stays usable
+- **WHEN** clients connect to loopback /mcp in direct and codemode, and a direct client closes
+- **THEN** direct clients receive the command adapter and complete CLI results and the remaining independent session stays usable; codemode exposes endpoint tools with JSON results and rejects the command, generic catalog/get and unapproved operations
 - **Implementation:** [`main`](../../gerrit-rest-mcp/src/main.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
 - **Tests:** [`http_client_sessions`](../../gerrit-rest-mcp/tests/e2e.rs)
 
 ### Requirement: GERRIT-005 CLI frontends
 
-The package SHALL ship `gerrit-cli` beside `gerrit-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `gerrit_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration; codemode follows CMD-017.
+The package SHALL ship `gerrit-cli` beside `gerrit-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `gerrit_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with path and query parameters, not `gerrit_command`, `gerrit_catalog` or `gerrit_get`; their JSON results and authorization follow CMD-017.
 
 #### Scenario: (GERRIT-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

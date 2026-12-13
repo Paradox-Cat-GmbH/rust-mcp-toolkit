@@ -88,49 +88,23 @@ async fn tool_modes() {
         .map(|t| t.name.as_ref())
         .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["zuul_catalog", "zuul_get"]);
-    for (name, keys) in [
-        ("zuul_catalog", &["cli", "endpoint_count", "error"][..]),
-        ("zuul_get", &["data", "error"][..]),
-    ] {
-        let description = tools
-            .tools
-            .iter()
-            .find(|t| t.name == name)
-            .unwrap()
-            .description
-            .as_deref()
-            .unwrap();
-        for key in keys {
-            assert!(description.contains(key), "{description}");
-        }
+    assert_eq!(names.len(), 10);
+    assert!(names.contains(&"zuul_tenant_builds"));
+    for name in ["zuul_command", "zuul_catalog", "zuul_get"] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
     }
-    let catalog = code_call(&client, "zuul_catalog", json!({})).await;
-    assert!(catalog["cli"].get("tool").is_none());
-    assert_eq!(
-        catalog["cli"]["codemode_tools"],
-        json!({"catalog":"zuul_catalog", "get":"zuul_get"})
-    );
-    assert!(!catalog.to_string().contains("zuul_command"));
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("zuul_command").with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        code_call(
-            &client,
-            "zuul_catalog",
-            json!({"search":"-missing", "limit":1})
-        )
-        .await["total"],
-        0
-    );
-    let data = code_call(&client, "zuul_get", json!({"path":"/api/tenant/example/builds", "query":{"job_name":"-a=b","limit":"2","skip":"0"}})).await;
+    let data = code_call(
+        &client,
+        "zuul_tenant_builds",
+        json!({"tenant":"example", "job_name":"-a=b","limit":"2","skip":"0"}),
+    )
+    .await;
     assert!(data["data"].is_object());
     let request = f.requests.lock().unwrap()[0].clone();
     let url = reqwest::Url::parse(&format!(
@@ -142,28 +116,34 @@ async fn tool_modes() {
         url.query_pairs().find(|(k, _)| k == "job_name").unwrap().1,
         "-a=b"
     );
-    for args in [
-        json!({"path":"/api/tenant/example/promote"}),
-        json!({"path":"/api/tenants", "query":{"unknown":"x"}}),
-        json!({"path":"/api/tenants", "query":{"x=y":"z"}}),
-    ] {
-        let failure = code_call(&client, "zuul_get", args).await;
-        assert!(failure["error"].is_string());
-        assert!(failure.get("output").is_none());
+    let data = code_call(
+        &client,
+        "zuul_tenant_project_by_project",
+        json!({"tenant":"example", "project":"org/repo"}),
+    )
+    .await;
+    assert!(data["data"].is_object());
+    assert!(f.requests.lock().unwrap()[1].contains("/api/tenant/example/project/org/repo"));
+    let failure = code_call(
+        &client,
+        "zuul_tenant_project_by_project",
+        json!({"tenant":"example", "project":"org/promote"}),
+    )
+    .await;
+    assert!(failure["error"].is_string());
+    for args in [json!({"unknown":"x"}), json!({"x=y":"z"})] {
+        assert!(
+            client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new("zuul_tenants")
+                        .with_arguments(args.as_object().unwrap().clone())
+                )
+                .await
+                .is_err()
+        );
     }
-    let unknown = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("zuul_get").with_arguments(
-                json!({"path":"/api/tenants","extra":true})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await;
-    assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
-    assert_eq!(f.requests.lock().unwrap().len(), 1);
+    assert_eq!(f.requests.lock().unwrap().len(), 2);
     client.close().await.unwrap();
 }
 
@@ -926,25 +906,28 @@ async fn assert_http_codemode(f: &Fixture, addr: std::net::SocketAddr) {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["zuul_catalog", "zuul_get"]);
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("zuul_command").with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert!(code_call(&client, "zuul_catalog", json!({})).await["endpoint_count"].is_number());
-    assert!(
-        code_call(&client, "zuul_get", json!({"path":"/api/tenants"})).await["data"].is_object()
-    );
+    assert_eq!(names.len(), 10);
+    assert!(names.contains(&"zuul_tenants".to_string()));
+    for name in [
+        "zuul_command",
+        "zuul_catalog",
+        "zuul_get",
+        "zuul_tenant_promote",
+    ] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
+    }
+    assert!(code_call(&client, "zuul_tenants", json!({})).await["data"].is_object());
     assert!(
         code_call(
             &client,
-            "zuul_get",
-            json!({"path":"/api/tenant/example/promote"})
+            "zuul_tenant_project_by_project",
+            json!({"tenant":"example", "project":"org/promote"})
         )
         .await["error"]
             .is_string()

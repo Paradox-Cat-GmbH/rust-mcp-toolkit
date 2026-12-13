@@ -40,6 +40,7 @@ daemon-only. MCP calls cannot change the pinned startup configuration.
 | `--zuul-site <BASE_URL>` | Not set | HTTPS base URL without userinfo, query or fragment; optional prefix components must be nonempty ASCII letters/digits/dot/underscore/hyphen, with dot/traversal, percent, backslash and repeated-slash forms rejected. A trailing slash is optional; the prefix is prepended to `/api/...` routes and must not appear in tool paths. Omit for offline catalog mode, which disables GET; with a site, `ZUUL_API_TOKEN` is optional and absent means anonymous access. A present token must be 1–8192 bytes of ASCII letters, digits or `-._~+/=`; invalid values fail startup. |
 | `--zuul-ca-cert <PATH>` | Not set | Additional trusted PEM CA; requires `--zuul-site`, and TLS/hostname verification stays enabled. |
 | `--timeout-seconds <SECONDS>` | `300` | Request and response-draining deadline in seconds; accepts `1`–`1800`. |
+| `--tool-mode <direct\|codemode>` | `direct` | Select the CLI command adapter or per-endpoint JSON tools at startup. |
 | `--help`, `-h` | Built in | Print daemon usage and exit. |
 
 ## CLI and MCP discovery
@@ -48,7 +49,8 @@ daemon-only. MCP calls cannot change the pinned startup configuration.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `zuul_command` | The single MCP tool; accepts a literal `args` array for the companion CLI. |
+| MCP direct | `zuul_command` | The single direct-mode tool; accepts a literal `args` array for the companion CLI. |
+| MCP codemode | Per-endpoint tools, e.g. `zuul_tenants` | Discover schemas with MCP tools/list; call with endpoint path/query parameters. |
 | Native CLI | `catalog` | Offline progressive route catalog; use `--search`, `--category`, `--offset` and `--limit` for summaries (limit defaults to 20, max 50), or exact `--path` alone. |
 | Native CLI | `get` | Read-only allowlisted GET using `--path` and repeated raw `--query KEY=VALUE`; requires a configured site, while the Bearer token remains optional. |
 | Native CLI | `check-config` | Check the configured base URL, optional token and CA without network access. |
@@ -60,8 +62,11 @@ server process's inherited `PATH` order, then falls back to the matching CLI
 beside the actual `zuul-rest-mcp` executable (including `.exe`) only if none
 qualifies. A `PATH` match takes precedence, so use trusted server `PATH`
 entries. For MCP CLI help, call `{"args":["--help"]}`. Native stdout is
-complete YAML; MCP reports real process exit status/stdout/stderr. Old
-`zuul_catalog`/`zuul_get` tools are removed. Reconnect and migrate callers.
+complete YAML; direct mode reports real process exit status/stdout/stderr.
+With `--tool-mode codemode`, curated GET endpoints become individual tools
+returning bounded JSON; for example, call `zuul_tenants` with `{}`. Codemode
+omits `zuul_command` and the old `zuul_catalog`/`zuul_get` tools; both modes
+enforce the same route and parameter policy. Reconnect and migrate callers.
 See the [shared contract](../cmd-mcp/README.md#cli-first-services).
 
 ```text
@@ -117,7 +122,8 @@ local file-writing feature. Returned links remain untrusted data. The wrapper
 cannot prevent server access logs, cache updates or custom plugin side effects.
 Use the least-privileged token available, not an administrative token.
 
-Successful GET JSON is returned completely under `data` as readable YAML, with
+Successful GET JSON is returned completely under `data` as readable YAML in
+direct mode and CLI output, or JSON in codemode, with
 raw/JSON-escaped occurrences of the configured token redacted in decoded strings
 and keys. Other private data is not anonymized. HTTP failures return only status,
 not backend error bodies/headers or request URLs. Non-JSON, malformed, stalled,

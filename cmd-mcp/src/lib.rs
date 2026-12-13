@@ -22,6 +22,7 @@ mod http;
 pub use cli_cancel::{cancellable_cli, cli_cancelled};
 pub use http::apply_request_policy;
 mod output;
+mod rest_tools;
 pub use cli_args::{CatalogArgs, add_cli_examples, query_values};
 pub use cli_wrapper::{CliCommandRequest, CliWrapper, emit_cli_output, inherited_directory};
 pub use output::{
@@ -29,6 +30,10 @@ pub use output::{
     serialize_cli_structured, serialize_execution, serialize_execution_for_mode,
     serialize_json_execution, serialize_json_value, serialize_structured,
     serialize_structured_error,
+};
+pub use rest_tools::{
+    ResolvedRestGet, RestEndpointParam, RestEndpointToolSpec, RestToolEntry, RestToolRegistry,
+    extract_path_params,
 };
 
 /// Select `--tool-mode <direct|codemode>` to control tool presentation.

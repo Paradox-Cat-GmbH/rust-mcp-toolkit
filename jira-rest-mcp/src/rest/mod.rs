@@ -229,9 +229,14 @@ impl Jira {
             .await)
     }
 
-    async fn get(&self, path: &str, query: &BTreeMap<String, String>) -> Result<Response, String> {
+    async fn get(
+        &self,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        fixed_operation: bool,
+    ) -> Result<Response, String> {
         if path.len() > 2048
-            || !path.starts_with("/rest/api/2/")
+            || !path.starts_with("/rest/")
             || path.split('/').skip(1).any(|part| {
                 part.is_empty()
                     || part == "."
@@ -241,7 +246,7 @@ impl Jira {
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             })
         {
-            return Err("path must be an unencoded API path beneath /rest/api/2/; URLs, traversal and inline queries are blocked".into());
+            return Err("path must be an unencoded API path beneath /rest/; URLs, traversal and inline queries are blocked".into());
         }
         if query.len() > 64
             || query.iter().any(|(key, value)| {
@@ -261,7 +266,9 @@ impl Jira {
         }) {
             return Err("Read-only GET forbids enabled or ambiguous updateHistory/flush options; omit them or use false".into());
         }
-        super::policy::authorize_get(path, query)?;
+        if !fixed_operation {
+            super::catalog::authorize_get(path, query)?;
+        }
         let mut url = self.origin.clone();
         url.set_path(path);
         if !query.is_empty() {
@@ -411,7 +418,17 @@ impl Jira {
         query: &BTreeMap<String, String>,
         body: &mut cmd_mcp::ResponseTail,
     ) -> Result<serde_json::Value, String> {
-        let mut response = self.get(path, query).await?;
+        self.value_inner(path, query, body, false).await
+    }
+
+    async fn value_inner(
+        &self,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        body: &mut cmd_mcp::ResponseTail,
+        fixed_operation: bool,
+    ) -> Result<serde_json::Value, String> {
+        let mut response = self.get(path, query, fixed_operation).await?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -499,7 +516,7 @@ impl Jira {
         query: &BTreeMap<String, String>,
         body: &mut cmd_mcp::ResponseTail,
     ) -> Result<serde_json::Value, String> {
-        let value = self.value(path, query, body).await?;
+        let value = self.value_inner(path, query, body, true).await?;
         if !value.is_object() {
             return Err("Attachment metadata must be a JSON object".into());
         }

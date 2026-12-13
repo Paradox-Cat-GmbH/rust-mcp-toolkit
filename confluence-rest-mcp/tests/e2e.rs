@@ -90,58 +90,18 @@ async fn tool_modes() {
         .map(|t| t.name.as_ref())
         .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["confluence_catalog", "confluence_get"]);
-    for (name, keys) in [
-        (
-            "confluence_catalog",
-            &["cli", "endpoint_count", "error"][..],
-        ),
-        ("confluence_get", &["data", "error"][..]),
-    ] {
-        let description = tools
-            .tools
-            .iter()
-            .find(|t| t.name == name)
-            .unwrap()
-            .description
-            .as_deref()
-            .unwrap();
-        for key in keys {
-            assert!(description.contains(key), "{description}");
-        }
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&"confluence_content"));
+    for name in ["confluence_command", "confluence_catalog", "confluence_get"] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
     }
-    let catalog = code_call(&client, "confluence_catalog", json!({})).await;
-    assert!(catalog["cli"].get("tool").is_none());
-    assert_eq!(
-        catalog["cli"]["codemode_tools"],
-        json!({"catalog":"confluence_catalog", "get":"confluence_get"})
-    );
-    assert!(!catalog.to_string().contains("confluence_command"));
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("confluence_command")
-                    .with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        code_call(
-            &client,
-            "confluence_catalog",
-            json!({"search":"-missing", "limit":1})
-        )
-        .await["total"],
-        0
-    );
-    let data = code_call(
-        &client,
-        "confluence_get",
-        json!({"path":"/rest/api/content", "query":{"title":"-a=b"}}),
-    )
-    .await;
+    let data = code_call(&client, "confluence_content", json!({"title":"-a=b"})).await;
     assert!(data["data"].is_object());
     let request = f.requests.lock().unwrap()[0].clone();
     let url = reqwest::Url::parse(&format!(
@@ -153,27 +113,20 @@ async fn tool_modes() {
         url.query_pairs().find(|(k, _)| k == "title").unwrap().1,
         "-a=b"
     );
-    for args in [
-        json!({"path":"/rest/api/user"}),
-        json!({"path":"/rest/api/content", "query":{"unknown":"x"}}),
-        json!({"path":"/rest/api/content", "query":{"title=bad":"x"}}),
-    ] {
-        let failure = code_call(&client, "confluence_get", args).await;
-        assert!(failure["error"].is_string());
-        assert!(failure.get("output").is_none());
+    let failure = code_call(&client, "confluence_content_by_id", json!({"id":"invalid"})).await;
+    assert!(failure["error"].is_string());
+    for args in [json!({"unknown":"x"}), json!({"title=bad":"x"})] {
+        assert!(
+            client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new("confluence_content")
+                        .with_arguments(args.as_object().unwrap().clone())
+                )
+                .await
+                .is_err()
+        );
     }
-    let unknown = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("confluence_get").with_arguments(
-                json!({"path":"/rest/api/content","extra":true})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await;
-    assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
     assert_eq!(f.requests.lock().unwrap().len(), 1);
     client.close().await.unwrap();
 }
@@ -1181,31 +1134,25 @@ async fn http_private_sessions() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["confluence_catalog", "confluence_get"]);
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&"confluence_content".to_string()));
+    for name in [
+        "confluence_command",
+        "confluence_catalog",
+        "confluence_get",
+        "confluence_user",
+    ] {
+        assert!(
+            client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
+    }
+    assert!(code_call(&client, "confluence_content", json!({})).await["data"].is_object());
     assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("confluence_command")
-                    .with_arguments(serde_json::Map::new())
-            )
-            .await
-            .is_err()
-    );
-    assert!(
-        code_call(&client, "confluence_catalog", json!({})).await["endpoint_count"].is_number()
-    );
-    assert!(
-        code_call(
-            &client,
-            "confluence_get",
-            json!({"path":"/rest/api/content"})
-        )
-        .await["data"]
-            .is_object()
-    );
-    assert!(
-        code_call(&client, "confluence_get", json!({"path":"/rest/api/user"})).await["error"]
+        code_call(&client, "confluence_content_by_id", json!({"id":"invalid"})).await["error"]
             .is_string()
     );
     client.close().await.unwrap();

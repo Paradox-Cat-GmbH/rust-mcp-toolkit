@@ -165,13 +165,15 @@ impl Response {
 }
 
 pub(crate) fn synthetic_document() -> Value {
-    let policy: Value = serde_json::from_str(include_str!("../../catalog/policy.json")).unwrap();
+    let policy: Value = serde_json::from_str(include_str!("legacy_routes.json")).unwrap();
     let routes = policy["routes"].as_object().unwrap();
     let mut paths = Map::new();
     let mut components = Map::new();
     let mut reference_parameter = false;
     for (path, queries) in routes {
         let Some(queries) = queries.as_array() else {
+            let raw_path = path.strip_prefix("/rest").unwrap();
+            paths.insert(raw_path.to_owned(), json!({"post": {}}));
             continue;
         };
         let raw_path = path.strip_prefix("/rest").unwrap();

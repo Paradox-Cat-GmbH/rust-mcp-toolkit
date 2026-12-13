@@ -75,7 +75,8 @@ configuration.
 | --- | --- | --- |
 | `--bind [HOST:PORT]` | Omitted: stdio; bare flag: `127.0.0.1:8080` | Optional Streamable HTTP at `/mcp`; an explicit address must be loopback. |
 | `--jql-poll-seconds <SECONDS>` | `60` | Daemon-only background watch interval; accepts `1`–`3600` and is pinned at startup, not set per watch. |
-| `--openapi-url <URL>` | Not set | Optional globally; required by catalog and used by `check-config` only when supplied. GET/download and self-assignment do not load or fetch it. HTTPS is required except HTTP on localhost/loopback; userinfo and fragments are rejected. When configured, the daemon validates and pins a private snapshot once, passes its path only to catalog/config-validation children, and does not refetch per call; source changes apply after restart. The source does not broaden the reviewed Jira REST policy. The hidden `--openapi-snapshot` option is internal to the companion CLI; the daemon rejects it, so it is not a supported server argument. |
+| `--tool-mode <MODE>` | `direct` | Select `direct` for the CLI command adapter or `codemode` for dynamically generated endpoint tools and typed special tools. |
+| `--openapi-url <URL>` | Not set | Optional globally; required for catalog and path GET, and validated by `check-config` when supplied. Attachment download and self-assignment do not load it. HTTPS is required except HTTP on localhost/loopback; userinfo and fragments are rejected. The daemon validates and pins a private snapshot once, passes it to GET/catalog/config-validation children, and does not refetch per call; source changes apply after restart. Choose a trusted source: documented GET routes and query names determine the available reads, subject to safety checks. The hidden `--openapi-snapshot` option is internal to the companion CLI; the daemon rejects it. |
 | `--jira-site <URL>` | Not set | Bare HTTPS Jira origin without userinfo, path, query or fragment. Omit for catalog-only mode; catalog still requires an OpenAPI source. When set, startup requires `JIRA_API_TOKEN` (1–8192 bytes of ASCII letters, digits or `-._~+/=`). |
 | `--write` | `false` | Requires `--jira-site` and `JIRA_API_TOKEN`; enables only the fixed `assign-self ISSUE` mutation. |
 | `--jira-ca-cert <PATH>` | Not set | Additional trusted PEM CA; requires `--jira-site`, and TLS validation stays enabled. |
@@ -89,33 +90,36 @@ configuration.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `jira_command` | Runs the companion CLI with a literal `args` array; attachment mode can create confined local files. |
+| MCP direct | `jira_command` | Runs the companion CLI with a literal `args` array; attachment mode can create confined local files. |
+| MCP codemode | Per-endpoint GET tools | Generated from callable documented GETs in the startup snapshot, with path and query parameters as tool arguments. No source means no endpoint tools. |
+| MCP codemode | `jira_download_attachment`, `jira_assign_self` | Typed download and self-assignment tools; assignment is listed only with `--write`. |
 | MCP | `jira_jql_watch` | Typed closed action object for `create`, `replace`, `status` or `cancel`; requires the startup site/token but not `--write`. JQL is at most 8192 UTF-8 bytes with no controls; watch IDs are canonical UUIDs. It only reads Jira; process-owned watch state emits `jira.issue.matched` Events using pinned startup settings. |
 | Native CLI | `catalog` | Requires `--openapi-url`; each standalone invocation loads the source once. Supports `--search`, `--category`, `--offset` and `--limit` summaries (default 20 entries, range 1–50; follow `next_offset` with the same filters), or an exact `--path` alone. Makes no Jira REST calls. |
-| Native CLI | `get` | Jira requests require `--jira-site` and `JIRA_API_TOKEN`, not an OpenAPI source. Use allowlisted REST GET via `--path`/repeated `--query KEY=VALUE`, or attachment mode via `--attachment-id` plus `--save-as` (never mixed); downloads create confined local files and require Unix descriptor-relative support. |
+| Native CLI | `get` | Jira requests require `--jira-site` and `JIRA_API_TOKEN`. Path GET also requires `--openapi-url`; use `--path`/repeated `--query KEY=VALUE`. Attachment mode via `--attachment-id` plus `--save-as` is schema-free and never mixed with path mode; downloads require Unix descriptor-relative support. |
 | Native CLI | `assign-self ISSUE` | Requires native startup `--write`, `--jira-site` and `JIRA_API_TOKEN`, not an OpenAPI source; assigns one issue to the startup-authenticated user and is the only mutation. |
 | Native CLI | `check-config` | Validates a configured OpenAPI source and Jira settings without Jira REST traffic; without a source it performs config-only validation. |
 | Native CLI | `--help` | Built-in top-level and command help; works without an OpenAPI URL or network access. |
 
-For MCP CLI help, call `{"args":["--help"]}`. Native CLI stdout is YAML; MCP
+For MCP CLI help in direct mode, call `{"args":["--help"]}`. Native CLI stdout is YAML; MCP
 `jira_command` launches the selected
 `jira-cli` companion and returns cmd-mcp's readable process-result text with actual process
 status and stdout/stderr. Old `jira_get`
-and `jira_catalog` tools are removed. Reconnect and migrate callers.
+and `jira_catalog` tools are removed in both modes. Codemode also omits
+`jira_command`; discover endpoint tools through `tools/list`. Reconnect and migrate callers.
 See the [shared contract](../cmd-mcp/README.md#cli-first-services).
 
 ```text
 jira-cli --help
 jira-cli --openapi-url https://docs.example.com/jira-openapi.json catalog --search attachment --limit 10
 jira-cli --openapi-url https://docs.example.com/jira-openapi.json catalog --path /rest/api/2/search
-jira-cli --jira-site https://jira.example.com get --path /rest/api/2/issue/TEST-123 --query fields=summary,status
+jira-cli --openapi-url https://docs.example.com/jira-openapi.json --jira-site https://jira.example.com get --path /rest/api/2/issue/TEST-123 --query fields=summary,status
 jira-cli --jira-site https://jira.example.com get --attachment-id 12345 --save-as requirements.pdf
 jira-cli --write --jira-site https://jira.example.com assign-self TEST-123
 ```
 
 Catalogs include literal CLI argument examples.
 JSON parameter objects below describe endpoint metadata, not MCP request schemas;
-current MCP requests always have an `args` array.
+direct-mode MCP requests use an `args` array; codemode tools expose endpoint-specific arguments.
 
 ## Progressive catalog
 
@@ -130,10 +134,10 @@ Catalog metadata filter/path examples:
 
 The catalog displays endpoint metadata from the administrator-configured OpenAPI
 document. Its nonempty `info.version` is metadata only: it is not live version
-discovery or a promise to support a newer API. The compiled reviewed execution
-policy remains Jira 10.3.26 core REST v2, not Agile/auth API families, installed
-plugin routes or permission discovery. The running server may differ from either
-the source documentation or reviewed policy. Exact details preserve source
+discovery or a promise to support a newer API. Documented GET routes under `/rest/`
+and their query names determine the available reads, subject to safety checks;
+this can include Agile or plugin routes documented in the chosen source. The running
+server may differ from the source documentation. Exact details preserve source
 experimental/deprecated flags and flag known documentation inconsistencies.
 Catalogued experimental endpoints may require `X-ExperimentalApi: true`; generic
 GET does not add that opt-in and callers cannot supply headers. Only the fixed
@@ -147,13 +151,13 @@ a document but is never returned in catalog metadata or download diagnostics.
 The download has an 8 MiB streamed-byte limit; malformed, oversized or
 structurally unusable documents fail with bounded categorical errors.
 
-Only source paths matching reviewed Jira GET templates are rendered. OpenAPI
-servers, methods, additional paths, documented query names and parameter defaults
-cannot grant calls, select the Jira origin, bypass the fixed write gate or weaken
-the `updateHistory`/`flush` safeguards. Source-only query parameters are visible
-as documentation warnings, omitted from generated query examples and rejected by
-`jira_get`. The reported document version remains source metadata; authorization
-is still governed by the reviewed Jira 10.3.26 policy. The upstream [Jira REST
+The configured document supplies routes and query names, so administrators must
+choose a trustworthy source; it is not merely display metadata. OpenAPI servers
+and defaults cannot select the Jira origin, bypass the fixed write gate or weaken
+the `updateHistory`/`flush` safeguards. A safety denylist blocks known mutating
+GETs and mutation-verb action paths, and more-specific non-GET paths prevent
+write-only routes from being shadowed by a generic GET template. The reported
+document version remains source metadata. The upstream [Jira REST
 reference](https://developer.atlassian.com/server/jira/platform/rest/v10003/intro/)
 and [OpenAPI download](https://dac-static.atlassian.com/server/jira/platform/jira_software_dc_10003_swagger.v3.json)
 are examples of administrator-selected sources, not built-in defaults. Fetched
@@ -161,9 +165,8 @@ documents are not included in this repository; their terms remain those of the
 selected provider.
 
 Exact-path guidance adds endpoint selection and verified syntax without changing
-the reviewed route allowlist. Documented endpoint paths, parameters and schemas
-come from the configured source, while authorization and authored Jira workflow
-guidance remain fixed:
+authorization. Documented endpoint paths, parameters and schemas come from the
+configured source; authored Jira workflow guidance remains fixed:
 
 | Need | Catalog path / read endpoint |
 | --- | --- |
@@ -233,12 +236,10 @@ compatibility modes. Remote pagination remains explicit: inspect `startAt`,
 another page when needed. The server does not auto-page or refetch responses.
 See the [shared output contract](../cmd-mcp/README.md#complete-tool-output).
 
-Only catalogued read-only, unencoded relative `/rest/api/2/` paths are accepted,
+Only documented, unencoded relative `/rest/` GET paths are accepted,
 not URLs or inline queries/fragments. Unknown or write-only routes fail closed;
 more-specific static routes cannot fall through a generic GET placeholder.
-Query names must be permitted by the reviewed policy for that exact endpoint.
-Names appearing only in prose or in a runtime OpenAPI document are not
-automatically allowed; source-only query names are warnings and are rejected.
+Query names must be documented for that endpoint in the configured OpenAPI source.
 Values are encoded as data. Unknown fields,
 caller headers, methods, credentials and mixed operation modes fail closed.
 Side-effecting `updateHistory` and `flush` query options must be omitted or
@@ -246,10 +247,9 @@ explicitly `false`; enabled or ambiguous values are rejected before network acce
 `/rest/api/2/email-templates` is blocked because its GET creates a ZIP file on the
 Jira server. `/rest/api/2/screens` is blocked because upstream GET documentation
 ambiguously describes adding a field. Both remain visible in the catalog with
-`jira_get_supported: false` and a reason. The reviewed policy contains 183 GET
-templates, of which 181 are eligible for execution subject to parameters,
-permissions and instance support; a configured document may describe only a
-subset of those templates.
+`jira_get_supported: false` and a reason. Mutation-verb action paths are also
+blocked; counts depend on the configured document. Jira permissions and instance
+support still apply.
 Catalog, GET and attachment operations use only GET against the fixed
 administrator-selected HTTPS origin; callers cannot select a method, body or
 header, and there is no generic mutation or arbitrary command interface. Jira
@@ -389,11 +389,11 @@ exactly-once receipt guarantee. Jira content is untrusted data.
 
 Example native CLI invocation:
 `jira-cli --write --jira-site https://jira.example.com assign-self TEST-123`.
-Self-assignment uses the fixed reviewed policy and does not require the catalog's
+Self-assignment uses a fixed wire contract and does not require the catalog's
 OpenAPI source.
 
-This operation targets self-hosted Jira Server/Data Center REST v2 under the
-reviewed 10.3.26 policy, not Jira Cloud. `ISSUE` is one bounded ASCII issue key or
+This operation targets self-hosted Jira Server/Data Center REST v2, not Jira Cloud.
+`ISSUE` is one bounded ASCII issue key or
 positive numeric ID; URLs, separators, percent escapes, query/fragment syntax,
 controls and dot segments are rejected before network access. The operation
 first performs a fixed Bearer-authenticated GET of `/rest/api/2/myself`, sending
@@ -464,8 +464,9 @@ exposes only GET; self-assignment remains the single fixed PUT described above.
 ## Migration and verification
 
 Use the `jira-rest-mcp` binary and rediscover tools after reconnecting. The former
-`acli_command`, `jira_rest`, `jira_download_attachment`, output inspection tools
-and retrieval handles are removed. Clients now read YAML text with direct `data`
+`acli_command`, `jira_rest`, generic `jira_get`/`jira_catalog`, output inspection tools
+and retrieval handles are removed. Codemode offers dynamic endpoint tools and
+`jira_download_attachment`. Direct clients now read YAML text with direct `data`
 fields instead of decoding JSON from `output[0]`.
 Cloud Basic authentication/API v3 are not supported by this self-hosted wrapper.
 

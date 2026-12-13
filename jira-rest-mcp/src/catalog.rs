@@ -1,4 +1,4 @@
-//! Runtime OpenAPI metadata, constrained by the separately reviewed Jira policy.
+//! Runtime OpenAPI metadata and read-only route policy.
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +8,7 @@ use std::{
 };
 
 const SOURCE: &str = "startup-configured OpenAPI document";
-const VERSION_KIND: &str = "Configured OpenAPI info.version metadata only, not live version discovery or an API support promise. Execution remains limited by the reviewed Jira 10.3.26 core REST v2 policy; use GET /rest/api/2/serverInfo for the live Jira version/build.";
+const VERSION_KIND: &str = "Configured OpenAPI info.version metadata only, not live version discovery or an API support promise. Execution is limited to documented GETs and the safety denylist; use GET /rest/api/2/serverInfo for the live Jira version/build.";
 const MAX_PATHS: usize = 8192;
 const MAX_PARAMETERS: usize = 256;
 const MAX_PARAMETER_NAME_BYTES: usize = 256;
@@ -19,6 +19,7 @@ struct Catalog {
     document: Value,
     version: String,
     entries: Vec<Entry>,
+    routes: crate::policy::Routes,
     guidance: Value,
 }
 
@@ -82,6 +83,85 @@ pub(crate) fn initialize(bytes: &[u8]) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("OpenAPI catalog is already initialized"))
 }
 
+pub(crate) fn authorize_get(path: &str, query: &BTreeMap<String, String>) -> Result<(), String> {
+    let catalog = CATALOG.get().ok_or("--openapi-url is required")?;
+    crate::policy::authorize_get(&catalog.routes, path, query)
+}
+
+pub(crate) fn rest_tools(bytes: &[u8]) -> anyhow::Result<cmd_mcp::RestToolRegistry> {
+    let catalog = Catalog::from_bytes(bytes).map_err(anyhow::Error::msg)?;
+    let mut specs = Vec::new();
+    for entry in &catalog.entries {
+        if !crate::policy::safe_template(&entry.path)
+            || !crate::policy::endpoint_status(&entry.path).0
+        {
+            continue;
+        }
+        let item = &catalog.document["paths"][&entry.source_path];
+        let operation = &item["get"];
+        let parameters =
+            merged_parameters(&catalog.document, item, operation).map_err(anyhow::Error::msg)?;
+        let make_param = |parameter: &Value| cmd_mcp::RestEndpointParam {
+            name: parameter["name"].as_str().unwrap_or_default().to_owned(),
+            description: parameter["description"]
+                .as_str()
+                .map(|s| s.chars().take(512).collect()),
+            required: parameter["required"].as_bool().unwrap_or(false),
+            schema: parameter["schema"].as_object().cloned(),
+        };
+        let mut path_params = Vec::new();
+        for name in cmd_mcp::extract_path_params(&entry.path) {
+            path_params.push(
+                parameters
+                    .iter()
+                    .find(|p| p["in"] == "path" && p["name"] == name)
+                    .map(|p| make_param(p))
+                    .unwrap_or(cmd_mcp::RestEndpointParam {
+                        name,
+                        description: None,
+                        required: true,
+                        schema: None,
+                    }),
+            );
+        }
+        let query_params = parameters
+            .iter()
+            .filter(|p| p["in"] == "query")
+            .map(|p| make_param(p))
+            .collect();
+        let description = operation["summary"]
+            .as_str()
+            .or_else(|| operation["description"].as_str())
+            .unwrap_or("Read a Jira REST endpoint")
+            .chars()
+            .take(512)
+            .collect();
+        let mut spec = cmd_mcp::RestEndpointToolSpec {
+            path_template: entry.path.clone(),
+            operation_id: operation["operationId"].as_str().map(str::to_owned),
+            description,
+            path_params,
+            query_params,
+            strip_prefixes: &["/rest/api/2/", "/rest/api/3/", "/rest/agile/1.0/", "/rest/"],
+        };
+        let generated = cmd_mcp::RestToolRegistry::build("jira", vec![spec.clone()]);
+        let name = &generated.list_tools()[0].name;
+        if matches!(
+            name.as_ref(),
+            "jira_command"
+                | "jira_catalog"
+                | "jira_get"
+                | "jira_jql_watch"
+                | "jira_download_attachment"
+                | "jira_assign_self"
+        ) {
+            spec.operation_id = Some(format!("read_{}", name));
+        }
+        specs.push(spec);
+    }
+    Ok(cmd_mcp::RestToolRegistry::build("jira", specs))
+}
+
 impl Catalog {
     fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > crate::openapi::DOCUMENT_LIMIT {
@@ -123,6 +203,7 @@ impl Catalog {
 
         let mut seen = HashSet::with_capacity(paths.len());
         let mut entries = Vec::new();
+        let mut routes = BTreeMap::new();
         for (source_path, item) in paths {
             if source_path.is_empty()
                 || source_path.len() > 2048
@@ -139,15 +220,20 @@ impl Catalog {
             if !seen.insert(path.clone()) {
                 return Err("OpenAPI document contains duplicate normalized paths");
             }
-            if !crate::policy::catalogued_get(&path) {
-                continue;
-            }
             let Some(operation) = item.get("get") else {
+                routes.insert(path, None);
                 continue;
             };
             let Some(operation) = operation.as_object() else {
                 return Err("OpenAPI document contains a malformed reviewed GET operation");
             };
+            let parameters = merged_parameters(&document, item, &item["get"])?;
+            let queries = parameters
+                .iter()
+                .filter(|p| p["in"] == "query")
+                .filter_map(|p| p["name"].as_str().map(str::to_owned))
+                .collect();
+            routes.insert(path.clone(), Some(queries));
             let category = item
                 .get("get")
                 .and_then(|value| value.get("tags"))
@@ -167,9 +253,6 @@ impl Catalog {
                 summary: summary.chars().take(256).collect(),
             });
         }
-        if entries.is_empty() {
-            return Err("OpenAPI document contains no reviewed Jira GET operations");
-        }
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         validate_expanded_metadata(&document, &entries)?;
 
@@ -177,6 +260,7 @@ impl Catalog {
             document,
             version,
             entries,
+            routes,
             guidance: serde_json::from_str(include_str!("../catalog/guidance.json"))
                 .expect("bundled authored guidance"),
         })
@@ -309,7 +393,7 @@ fn endpoint<'a>(document: &'a Value, entry: &'a Entry) -> Result<Endpoint<'a>, &
                 }
                 example_path = example_path.replace(&placeholder, &format!("<{name}>"));
             }
-            Some("query") if crate::policy::query_allowed(&entry.path, name) => {
+            Some("query") => {
                 let example = if name == "updateHistory" || name == "flush" {
                     "false".to_owned()
                 } else {
@@ -317,9 +401,6 @@ fn endpoint<'a>(document: &'a Value, entry: &'a Entry) -> Result<Endpoint<'a>, &
                 };
                 query.insert(name.to_owned(), example);
             }
-            Some("query") => warnings.push(format!(
-                "OpenAPI also documents query parameter {name}, but it is not permitted by the reviewed read policy; jira_get rejects it."
-            )),
             Some("header") => warnings.push(format!(
                 "OpenAPI documents header {name}; jira_get does not accept caller-supplied headers."
             )),
@@ -336,7 +417,11 @@ fn endpoint<'a>(document: &'a Value, entry: &'a Entry) -> Result<Endpoint<'a>, &
     if experimental {
         warnings.push("Experimental API: the source document may require X-ExperimentalApi: true. jira_get does not send this opt-in header; this documented endpoint may be rejected by your Jira instance.".into());
     }
-    let (jira_get_supported, blocked_reason) = crate::policy::endpoint_status(&entry.path);
+    let (mut jira_get_supported, mut blocked_reason) = crate::policy::endpoint_status(&entry.path);
+    if !crate::policy::safe_template(&entry.path) {
+        jira_get_supported = false;
+        blocked_reason = Some("Only safe unencoded path templates beneath /rest/ are callable.");
+    }
     Ok(Endpoint {
         path: &entry.path,
         category: &entry.category,
@@ -435,9 +520,9 @@ pub(crate) fn respond(request: Request) -> Value {
         categories.sort();
         categories.dedup();
         json!({"version":&catalog.version,
-            "source":SOURCE,"scope":"Configured OpenAPI info.version and endpoint details are metadata only, not live version discovery or an API support promise. Execution remains governed by the reviewed Jira 10.3.26 read policy; Agile/auth API families, plugins and live permission discovery are excluded.",
+            "source":SOURCE,"scope":"Configured OpenAPI info.version and endpoint details are metadata only, not live version discovery or an API support promise. Documented GET routes under /rest/ are subject to the safety denylist; live permission discovery is excluded.",
             "endpoint_count":entries.len(),"categories":categories,
-            "callable_endpoint_count":entries.iter().filter(|entry| crate::policy::endpoint_status(&entry.path).0).count(),
+            "callable_endpoint_count":entries.iter().filter(|entry| crate::policy::safe_template(&entry.path) && crate::policy::endpoint_status(&entry.path).0).count(),
             "security":"Fixed startup HTTPS Jira origin; Bearer token from JIRA_API_TOKEN, never tool arguments. GET only, no redirects.",
             "catalog_usage":[{"search":"attachment"},{"category":"issue","limit":10},{"path":"/rest/api/2/issue/{issueIdOrKey}"}],
             "get_example":{"path":"/rest/api/2/issue/TEST-123","query":{"fields":"summary,status"}},
@@ -445,7 +530,7 @@ pub(crate) fn respond(request: Request) -> Value {
             "attachment_example":{"attachment_id":"12345","save_as":"requirements.pdf"},
             "downloads":"Unix: defaults to server startup cwd, pinned once; --download-root overrides it. Server cwd is not client/agent/repository cwd and is not transmitted by the client. New safe basename, no overwrite, max 25 MiB; returns absolute path and verified bytes. Never render/execute HTML or supply a content URL.",
             "query_guidance":"Request exact /rest/api/2/search for JQL examples, quoting/dates/ORDER BY, pagination, diagnostics and latest-comment workflow; /rest/api/2/issue/{issueIdOrKey}/comment for created/-created sorting; /rest/api/2/jql/autocompletedata for deployment function/field discovery.",
-            "limitations":"Only reviewed core GET templates and policy-permitted query names are callable; extra source-documented parameters are descriptive only and rejected by jira_get. Email-template ZIP creation and ambiguous screens GET are blocked. Experimental endpoints may need an unsupported opt-in header. updateHistory/flush must be omitted or false. Jira may still log requests or update internal read caches; the wrapper cannot control server internals. Downloads intentionally create local files. Instance availability is not guaranteed.",
+            "limitations":"Only documented GET templates and query names under /rest/ are callable. Email-template ZIP creation, ambiguous screens GET and mutation action paths are blocked. Experimental endpoints may need an unsupported opt-in header. updateHistory/flush must be omitted or false. Jira may still log requests or update internal read caches; the wrapper cannot control server internals. Downloads intentionally create local files. Instance availability is not guaranteed.",
             "pagination":"Use documented endpoint parameters (commonly startAt/maxResults). No automatic paging. Results are complete up to 64 MiB; overflow returns an explicit incomplete error and redacted tail."})
     } else {
         let limit = request.limit.unwrap_or(20);

@@ -104,6 +104,42 @@ impl Snapshot {
     }
 }
 
+pub(crate) fn tool_registry(snapshot: &Snapshot) -> cmd_mcp::RestToolRegistry {
+    let specs = snapshot
+        .routes
+        .iter()
+        .map(|(path, route)| {
+            let param = |name: &String, required| cmd_mcp::RestEndpointParam {
+                name: name.clone(),
+                description: None,
+                required,
+                schema: None,
+            };
+            cmd_mcp::RestEndpointToolSpec {
+                path_template: path.clone(),
+                operation_id: None,
+                description: if route.description.trim().is_empty() {
+                    path.clone()
+                } else {
+                    route.description.clone()
+                },
+                path_params: cmd_mcp::extract_path_params(path)
+                    .iter()
+                    .map(|name| param(name, true))
+                    .collect(),
+                query_params: route
+                    .required
+                    .iter()
+                    .map(|name| param(name, true))
+                    .chain(route.optional.iter().map(|name| param(name, false)))
+                    .collect(),
+                strip_prefixes: &["/api/"],
+            }
+        })
+        .collect();
+    cmd_mcp::RestToolRegistry::build("sonarqube", specs)
+}
+
 fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256

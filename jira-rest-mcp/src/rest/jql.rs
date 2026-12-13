@@ -17,7 +17,7 @@ impl Jira {
             ("maxResults".to_owned(), page_size.to_string()),
             ("startAt".to_owned(), start_at.to_string()),
         ]);
-        let mut response = self.get("/rest/api/2/search", &query).await?;
+        let mut response = self.get("/rest/api/2/search", &query, true).await?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)

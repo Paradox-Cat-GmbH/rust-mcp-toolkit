@@ -34,6 +34,7 @@ struct Fixture {
     root: TempDir,
     site: String,
     requests: Arc<Mutex<Vec<String>>>,
+    metadata: Arc<Mutex<Option<String>>>,
     release_slow: Arc<tokio::sync::Notify>,
     target_completed: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
@@ -82,6 +83,8 @@ impl Fixture {
         );
         let requests = Arc::new(Mutex::new(Vec::new()));
         let captured = requests.clone();
+        let metadata = Arc::new(Mutex::new(metadata));
+        let served_metadata = metadata.clone();
         let release_slow = Arc::new(tokio::sync::Notify::new());
         let release = release_slow.clone();
         let target_completed = Arc::new(AtomicBool::new(false));
@@ -93,7 +96,7 @@ impl Fixture {
                 };
                 let tls = tls.clone();
                 let captured = captured.clone();
-                let metadata = metadata.clone();
+                let metadata = served_metadata.clone();
                 let release = release.clone();
                 let ca_path = ca_path.clone();
                 let completed = completed.clone();
@@ -147,7 +150,7 @@ impl Fixture {
                         if replace_ca {
                             std::fs::write(&ca_path, b"invalid replacement certificate").unwrap();
                         }
-                        let document = metadata.unwrap_or_else(|| {
+                        let document = metadata.lock().unwrap().clone().unwrap_or_else(|| {
                             json!({"webServices":[
                                 {"path":"api/projects","actions":[{"key":"search","description":"fixture description","post":false,"params":[{"key":"q"},{"key":"p"},{"key":"ps"},{"key":"filter-1.0"},{"key":"filter-2.0"},{"key":"category-1.0"},{"key":"force"},{"key":"secret","internal":true}]},{"key":"delete","post":false},{"key":"search.dotted","post":false}]},
                                 {"path":"api/projects.dotted","actions":[{"key":"search","post":false}]},
@@ -225,6 +228,7 @@ impl Fixture {
             root,
             site,
             requests,
+            metadata,
             release_slow,
             target_completed,
             task,
@@ -402,45 +406,48 @@ async fn semantic_tool_mode_and_live_policy() {
             assert_eq!(catalog["cli"]["tool"], "sonarqube_command");
             continue;
         }
-        assert_eq!(names, ["sonarqube_catalog", "sonarqube_get"]);
-        for (name, keys) in [
-            ("sonarqube_catalog", &["cli", "endpoint", "error"][..]),
-            ("sonarqube_get", &["data", "error"][..]),
-        ] {
-            let description = tools
-                .iter()
-                .find(|t| t.name == name)
-                .unwrap()
-                .description
-                .as_deref()
-                .unwrap();
-            for key in keys {
-                assert!(description.contains(key), "{description}");
-            }
-        }
-        let unknown = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("sonarqube_command")
-                    .with_arguments(json!({"args":[]}).as_object().unwrap().clone()),
-            )
-            .await;
-        assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
-        let catalog = semantic_call(
-            &client,
+        assert_eq!(names.len(), 11);
+        assert!(names.contains(&"sonarqube_issues_search".into()));
+        assert!(names.contains(&"sonarqube_measures_component".into()));
+        assert!(!names.contains(&"sonarqube_projects_delete".into()));
+        let projects = tools
+            .iter()
+            .find(|t| t.name == "sonarqube_projects_search")
+            .unwrap();
+        assert_eq!(projects.description.as_deref(), Some("fixture description"));
+        assert!(
+            projects.input_schema["properties"]
+                .get("filter-1.0")
+                .is_some()
+        );
+        assert!(projects.input_schema["properties"].get("force").is_none());
+        let measures = tools
+            .iter()
+            .find(|t| t.name == "sonarqube_measures_component")
+            .unwrap();
+        assert_eq!(
+            measures.input_schema["required"],
+            json!(["component", "metricKeys"])
+        );
+        for name in [
+            "sonarqube_command",
             "sonarqube_catalog",
-            json!({"path":"/api/projects/search"}),
+            "sonarqube_get",
+            "sonarqube_projects_delete",
+        ] {
+            let unknown = client
+                .peer()
+                .call_tool(CallToolRequestParams::new(name).with_arguments(serde_json::Map::new()))
+                .await;
+            assert!(unknown.is_err(), "{name}");
+        }
+        let before = fixture.requests().len();
+        let result = semantic_call(
+            &client,
+            "sonarqube_issues_search",
+            json!({"components":"project:one","issueStatuses":"OPEN"}),
         )
         .await;
-        assert!(catalog["endpoint"].is_object(), "{catalog}");
-        assert!(catalog["cli"].get("tool").is_none());
-        assert_eq!(
-            catalog["cli"]["codemode_tools"],
-            json!({"catalog":"sonarqube_catalog", "get":"sonarqube_get"})
-        );
-        assert!(!catalog.to_string().contains("sonarqube_command"));
-        let before = fixture.requests().len();
-        let result = semantic_call(&client, "sonarqube_get", json!({"path":"/api/issues/search","query":{"components":"project:one","issueStatuses":"OPEN"}})).await;
         assert_eq!(result["data"]["message"], "fixture-success");
         let requests = fixture.requests();
         assert_eq!(requests.len(), before + 3);
@@ -457,8 +464,8 @@ async fn semantic_tool_mode_and_live_policy() {
         );
         let result = semantic_call(
             &client,
-            "sonarqube_get",
-            json!({"path":"/api/issues/search","query":{"components":"portfolio"}}),
+            "sonarqube_issues_search",
+            json!({"components":"portfolio"}),
         )
         .await;
         assert!(result["error"].is_string(), "{result}");
@@ -466,29 +473,66 @@ async fn semantic_tool_mode_and_live_policy() {
         assert_eq!(fixture.requests().len(), before + 5);
         let result = semantic_call(
             &client,
-            "sonarqube_get",
-            json!({"path":"/api/projects/search","query":{"q":"-a & λ"}}),
+            "sonarqube_projects_search",
+            json!({"q":"-a & λ", "filter-1.0":"x=y"}),
         )
         .await;
         assert_eq!(result["data"]["message"], "fixture-success");
         assert_get(
             fixture.requests().last().unwrap(),
             "/api/projects/search",
-            &["q=-a & λ"],
+            &["q=-a & λ", "filter-1.0=x=y"],
         );
         let bad = client
             .peer()
             .call_tool(
-                CallToolRequestParams::new("sonarqube_get").with_arguments(
-                    json!({"path":"/api/projects/search","extra":true})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
+                CallToolRequestParams::new("sonarqube_projects_search")
+                    .with_arguments(json!({"extra":true}).as_object().unwrap().clone()),
             )
             .await;
         assert!(bad.is_err() || bad.unwrap().is_error == Some(true));
+        let missing = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("sonarqube_measures_component")
+                    .with_arguments(json!({"component":"project"}).as_object().unwrap().clone()),
+            )
+            .await;
+        assert!(missing.is_err());
+        let before_invalid = fixture.requests().len();
+        let invalid = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("sonarqube_projects_search")
+                    .with_arguments(json!({(TOKEN): "value"}).as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{invalid:?}").contains(TOKEN));
+        assert_eq!(fixture.requests().len(), before_invalid);
+        *fixture.metadata.lock().unwrap() = Some(json!({"webServices":[]}).to_string());
+        let before_drift = fixture.requests().len();
+        let denied = semantic_call(&client, "sonarqube_projects_search", json!({"q":"test"})).await;
+        assert!(denied["error"].is_string());
+        let requests = fixture.requests();
+        assert_eq!(requests.len(), before_drift + 1);
+        assert_metadata(&requests[before_drift]);
     }
+
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_sonarqube-rest-mcp"));
+    command
+        .args(["--tool-mode", "codemode"])
+        .env_remove("SONARQUBE_API_TOKEN")
+        .env(
+            "PATH",
+            companion_path::path_with_companion(
+                env!("CARGO_BIN_EXE_sonarqube-cli"),
+                std::env::var_os("PATH"),
+            ),
+        )
+        .kill_on_drop(true);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    assert!(client.peer().list_all_tools().await.unwrap().is_empty());
 }
 
 // Requirement: (SONAR-001) | specs/sonarqube/spec.md#requirement-sonar-001-safe-read-access
@@ -1641,7 +1685,9 @@ async fn loopback_http_parity() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["sonarqube_catalog", "sonarqube_get"]);
+    assert!(names.contains(&"sonarqube_projects_search".into()));
+    assert!(!names.contains(&"sonarqube_catalog".into()));
+    assert!(!names.contains(&"sonarqube_get".into()));
     let rejected = client
         .peer()
         .call_tool(
@@ -1649,32 +1695,19 @@ async fn loopback_http_parity() {
         )
         .await;
     assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
-    assert!(
-        semantic_call(
-            &client,
-            "sonarqube_catalog",
-            json!({"path":"/api/projects/search"})
-        )
-        .await["endpoint"]
-            .is_object()
-    );
     assert_eq!(
-        semantic_call(
-            &client,
-            "sonarqube_get",
-            json!({"path":"/api/projects/search"})
-        )
-        .await["data"]["message"],
+        semantic_call(&client, "sonarqube_projects_search", json!({})).await["data"]["message"],
         "fixture-success"
     );
     assert!(
-        semantic_call(
-            &client,
-            "sonarqube_get",
-            json!({"path":"/api/users/create"})
-        )
-        .await["error"]
-            .is_string()
+        client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("sonarqube_users_create")
+                    .with_arguments(serde_json::Map::new()),
+            )
+            .await
+            .is_err()
     );
     client.close().await.unwrap();
     child.kill().await.unwrap();

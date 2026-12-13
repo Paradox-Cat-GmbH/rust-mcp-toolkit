@@ -56,7 +56,11 @@ pub(super) async fn run_native(native: Native) -> anyhow::Result<()> {
     let has_source =
         native.config.openapi_url.is_some() || native.config.openapi_snapshot.is_some();
     match &native.command {
-        Action::Catalog(_) => {
+        Action::Catalog(_)
+        | Action::Get(super::GetArgs {
+            attachment_id: None,
+            ..
+        }) => {
             let document = super::openapi::load_for_cli(
                 native.config.openapi_url.as_deref(),
                 native.config.openapi_snapshot.as_deref(),
@@ -112,7 +116,11 @@ pub(super) async fn run_native(native: Native) -> anyhow::Result<()> {
 async fn companion_wrappers(
     daemon: &Daemon,
     root: Option<Arc<super::download::Root>>,
-) -> anyhow::Result<(cmd_mcp::CliWrapper, Option<cmd_mcp::CliWrapper>)> {
+) -> anyhow::Result<(
+    cmd_mcp::CliWrapper,
+    Option<cmd_mcp::CliWrapper>,
+    cmd_mcp::RestToolRegistry,
+)> {
     let mut cli = cmd_mcp::CliWrapper::new(
         "jira-cli",
         companion_args(
@@ -143,10 +151,13 @@ async fn companion_wrappers(
     } else {
         None
     };
-    if let Some(document) = &document {
+    let rest_tools = if let Some(document) = &document {
         super::catalog::validate_document(document)?;
         cli = cli.with_startup_file("--openapi-snapshot", document)?;
-    }
+        super::catalog::rest_tools(document)?
+    } else {
+        cmd_mcp::RestToolRegistry::default()
+    };
     if daemon.tool_mode == cmd_mcp::ToolMode::Codemode {
         cli = cli.with_json_output();
     }
@@ -161,7 +172,7 @@ async fn companion_wrappers(
         .unwrap_or(&cli)
         .check_configuration()
         .await?;
-    Ok((cli, schema_cli))
+    Ok((cli, schema_cli, rest_tools))
 }
 
 pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
@@ -184,7 +195,7 @@ pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
     } else {
         None
     };
-    let (cli, schema_cli) = companion_wrappers(&daemon, root).await?;
+    let (cli, schema_cli, rest_tools) = companion_wrappers(&daemon, root).await?;
     let watches = super::jql_watch::JqlWatchRegistry::new(
         jira,
         daemon.jql_poll_seconds,
@@ -193,6 +204,7 @@ pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
     let server = super::Wrapper::new(
         cli,
         schema_cli,
+        rest_tools,
         watches.clone(),
         daemon.tool_mode,
         daemon.config.write,

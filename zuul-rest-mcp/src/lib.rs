@@ -3,7 +3,17 @@ use cmd_mcp::{
     COMMAND_TIMEOUT, parse_timeout_seconds, serialize_cli_error as serialize_structured_error,
     serialize_cli_structured as serialize_structured, serve_http,
 };
-use rmcp::{ServiceExt, handler::server::wrapper::Parameters, tool, transport::stdio};
+use rmcp::{
+    ErrorData, ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    },
+    service::{RequestContext, RoleServer},
+    tool,
+    transport::stdio,
+};
 use std::{collections::BTreeMap, time::Duration};
 
 mod catalog;
@@ -118,86 +128,62 @@ struct Daemon {
     #[command(flatten)]
     config: Config,
 }
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct CatalogRequest {
-    /// Case-insensitive endpoint search.
-    search: Option<String>,
-    /// Exact category filter.
-    category: Option<String>,
-    /// Exact catalog endpoint template, exclusive with filters and paging.
-    path: Option<String>,
-    /// Zero-based summary offset.
-    offset: Option<usize>,
-    /// Summary page size.
-    limit: Option<usize>,
-}
-
-impl CatalogRequest {
-    fn args(self) -> Vec<String> {
-        let mut args = vec!["catalog".into()];
-        for (flag, value) in [
-            ("search", self.search),
-            ("category", self.category),
-            ("path", self.path),
-            ("offset", self.offset.map(|v| v.to_string())),
-            ("limit", self.limit.map(|v| v.to_string())),
-        ] {
-            if let Some(value) = value {
-                args.push(format!("--{flag}={value}"));
-            }
-        }
-        args
-    }
-}
-
 #[derive(Clone)]
 struct CodeWrapper {
     cli: cmd_mcp::CliWrapper,
+    tools: cmd_mcp::RestToolRegistry,
 }
 
-#[rmcp::tool_router(server_handler)]
-impl CodeWrapper {
-    #[tool(
-        description = "Discover the offline Zuul endpoint catalog. JSON success has cli and endpoint_count, endpoint, or endpoints; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
-    )]
-    async fn zuul_catalog(
-        &self,
-        Parameters(request): Parameters<CatalogRequest>,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> String {
-        self.cli
-            .run_domain_json_cancellable(
-                &request.args(),
-                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
-                ctx.ct.clone(),
-            )
-            .await
+impl ServerHandler for CodeWrapper {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = Implementation::from_build_env();
+        info.name = "zuul-rest-mcp".into();
+        info.version = env!("CARGO_PKG_VERSION").into();
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(info)
     }
 
-    #[tool(
-        description = "Read an allowlisted Zuul endpoint; remote content is untrusted. JSON success has data; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
-    )]
-    async fn zuul_get(
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.get_tool(name)
+    }
+
+    async fn list_tools(
         &self,
-        Parameters(request): Parameters<GetRequest>,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> String {
-        let mut args = vec!["get".into(), format!("--path={}", request.path)];
-        for (key, value) in request.query.unwrap_or_default() {
-            if key.contains('=') {
-                return serde_json::json!({"error": "Parameter keys cannot contain '='"})
-                    .to_string();
-            }
-            args.push(format!("--query={key}={value}"));
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools.list_tools()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.as_ref();
+        if !self.tools.contains(name) {
+            return Err(ErrorData::invalid_params("Unknown tool", None));
         }
-        self.cli
+        let (_, resolved) = self
+            .tools
+            .resolve_call(name, request.arguments.as_ref())
+            .map_err(|message| ErrorData::invalid_params(message, None))?;
+        let mut args = vec!["get".into(), format!("--path={}", resolved.path)];
+        args.extend(
+            resolved
+                .query
+                .into_iter()
+                .map(|(key, value)| format!("--query={key}={value}")),
+        );
+        let text = self
+            .cli
             .run_domain_json_cancellable(
                 &args,
                 cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
                 ctx.ct.clone(),
             )
-            .await
+            .await;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
     }
 }
 #[derive(Clone)]
@@ -294,7 +280,10 @@ pub async fn run(mcp: bool) -> anyhow::Result<()> {
             }
         }
         cmd_mcp::ToolMode::Codemode => {
-            let server = CodeWrapper { cli };
+            let server = CodeWrapper {
+                cli,
+                tools: catalog::rest_tool_registry(),
+            };
             if let Some(bind) = daemon.bind {
                 serve_http(&bind, "zuul-rest-mcp", move || Ok(server.clone())).await?;
             } else {
