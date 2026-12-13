@@ -56,7 +56,7 @@ Redirects and proxies SHALL be disabled. TLS certificate/hostname verification S
 
 ### Requirement: ZUUL-002 Offline catalog
 
-The server SHALL expose exactly `zuul_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Without a site, catalog SHALL work offline and GET SHALL be disabled. The catalog SHALL disclose provenance/reference limitations, categories, authentication/read-only constraints and response/pagination guidance. Case-insensitive search and exact category filters with offset/limit SHALL return bounded summaries, and exact templates SHALL return the execution route/query allowlist and executable examples. Exact path and filter modes SHALL be exclusive. Summary limit SHALL default to 20 with range 1–50, search SHALL be at most 256 bytes and offsets beyond the matching collection SHALL fail. Guidance SHALL distinguish wrapper bounds from upstream contracts and warn that status format and project namespace routing depend on upstream/deployment compatibility. No live deployment compatibility SHALL be claimed.
+In direct mode the server SHALL expose exactly `zuul_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Codemode is governed by CMD-017. Without a site, catalog SHALL work offline and GET SHALL be disabled. The catalog SHALL disclose provenance/reference limitations, categories, authentication/read-only constraints and response/pagination guidance. Case-insensitive search and exact category filters with offset/limit SHALL return bounded summaries, and exact templates SHALL return the execution route/query allowlist and executable examples. Exact path and filter modes SHALL be exclusive. Summary limit SHALL default to 20 with range 1–50, search SHALL be at most 256 bytes and offsets beyond the matching collection SHALL fail. Guidance SHALL distinguish wrapper bounds from upstream contracts and warn that status format and project namespace routing depend on upstream/deployment compatibility. No live deployment compatibility SHALL be claimed.
 
 #### Scenario: (ZUUL-002-a) Progressive offline discovery
 - **WHEN** an unconfigured client discovers tools and requests overview, filtered/paged summaries, exact details or invalid modes
@@ -66,9 +66,9 @@ The server SHALL expose exactly `zuul_command`, forwarding literal CLI arguments
 
 ### Requirement: ZUUL-003 Complete bounded output
 
-GET and catalog payloads SHALL return complete readable YAML fields/lists/multiline values, not JSON embedded in text or an output string. GET SHALL retain `data`. No output stores, retrieval handles or inspection tools SHALL exist. Both raw successful bodies and serialized application results SHALL have a 64 MiB ceiling. Oversized responses SHALL return explicitly incomplete bounded errors with diagnostic tails, not partial successful data; known startup tokens SHALL be redacted in overflow tails, including JSON-escaped occurrences and interrupted transfers. Anonymous overflow SHALL not perform empty-token replacement.
+In direct mode and standalone CLI output, GET and catalog payloads SHALL return complete readable YAML fields/lists/multiline values, not JSON embedded in text or an output string; codemode follows CMD-017. GET SHALL retain `data`. No output stores, retrieval handles or inspection tools SHALL exist. Both raw successful bodies and serialized application results SHALL have a 64 MiB ceiling. Oversized responses SHALL return explicitly incomplete bounded errors with diagnostic tails, not partial successful data; known startup tokens SHALL be redacted in overflow tails, including JSON-escaped occurrences and interrupted transfers. Anonymous overflow SHALL not perform empty-token replacement.
 
-Native stdout SHALL carry those YAML values; MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope.
+Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope. Codemode output follows CMD-017.
 
 #### Scenario: (ZUUL-003-a) Complete readable payloads
 - **WHEN** a successful remote result contains long Unicode strings and result arrays
@@ -100,7 +100,7 @@ The server SHALL support default MCP stdio and optional loopback-only unauthenti
 
 ### Requirement: ZUUL-005 CLI frontends
 
-The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration.
+The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration; codemode follows CMD-017.
 
 #### Scenario: (ZUUL-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

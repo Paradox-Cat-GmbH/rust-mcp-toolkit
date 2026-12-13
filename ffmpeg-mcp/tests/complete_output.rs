@@ -249,3 +249,89 @@ exit 0
         .expect("timed out closing ffmpeg-mcp client")
         .expect("ffmpeg-mcp client close failed");
 }
+
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
+// Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
+// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
+// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
+// Proves: ffmpeg modes preserve the conversion tool and expose success and error results.
+// Flow: launch each mode with a fixture executable, inspect the tool, run conversion and rejected arguments, and compare responses.
+#[tokio::test]
+async fn startup_tool_modes_preserve_tool_and_present_results() {
+    let binary = env!("CARGO_BIN_EXE_ffmpeg-mcp");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for text in ["--tool-mode", "direct", "codemode"] {
+        assert!(help.contains(text), "{help}");
+    }
+    let invalid = std::process::Command::new(binary)
+        .args(["--tool-mode", "invalid"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
+
+    let temp = TempDir::new().unwrap();
+    std::fs::write(temp.path().join("input.h264"), b"fixture").unwrap();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    install_executable(&bin.join("ffmpeg"), "#!/bin/sh\nfor last do :; done\nprintf result > \"$last\"\nprintf 'fixture stdout\\n'\nprintf 'fixture stderr\\n' >&2\n").unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut baseline = None;
+    let mut direct = None;
+    for (mode, flags, output) in [
+        ("default", vec![], "default.mp4"),
+        ("direct", vec!["--tool-mode", "direct"], "direct.mp4"),
+        ("codemode", vec!["--tool-mode", "codemode"], "code.mp4"),
+    ] {
+        let command = tokio::process::Command::new(binary).configure(|c| {
+            c.current_dir(temp.path()).env("PATH", &path).args(&flags);
+        });
+        let mut client = TestClient
+            .serve(TokioChildProcess::new(command).unwrap())
+            .await
+            .unwrap();
+        let tools = client.peer().list_tools(Default::default()).await.unwrap();
+        let tools = serde_json::to_value(tools).unwrap();
+        assert_eq!(tools["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(tools["tools"][0]["name"], "run_ffmpeg");
+        if let Some(expected) = &baseline {
+            assert_eq!(&tools, expected);
+        } else {
+            baseline = Some(tools);
+        }
+        let success = call_run_ffmpeg(&client, &["-i", "input.h264", output])
+            .await
+            .unwrap();
+        let error = call_run_ffmpeg(&client, &["-y"]).await.unwrap();
+        if mode == "codemode" {
+            let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
+            assert_eq!(success.exit_code, Some(0));
+            assert_eq!(success.output.concat(), "fixture stdout\n");
+            assert_eq!(success.stderr.concat(), "fixture stderr\n");
+            let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
+            assert!(error.error.is_some());
+        } else {
+            assert_eq!(
+                success,
+                "exit_code: 0\n\nstdout:\nfixture stdout\n\n\nstderr:\nfixture stderr\n"
+            );
+            assert!(error.starts_with("error:"), "{error}");
+            if let Some(expected) = &direct {
+                assert_eq!(&error, expected);
+            } else {
+                direct = Some(error);
+            }
+        }
+        client.close().await.unwrap();
+    }
+}

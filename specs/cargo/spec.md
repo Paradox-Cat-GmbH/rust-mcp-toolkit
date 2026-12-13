@@ -28,7 +28,7 @@ executes everything through the shared cmd-mcp bounded-capture conventions.
 plus the subcommand and each caller argument via `.arg(...)` — no shell is
 involved, so shell metacharacters are literal argument characters. Requests
 carry `command`, optional `args`, and optional `cwd` (canonicalized via `canonicalize_cwd`; omitted or null `cwd` leaves execution in the server process current working directory, invalid or nonexistent `cwd` returns a `CmdResult` error beginning `Invalid cwd <input>:` without spawning cargo). Preview parameters and inspection tools are not exposed.
-Output follows the shared plain-text command response with concurrent stdout/stderr
+Output follows the shared command response (plain text in direct mode, JSON in codemode per CMD-017) with concurrent stdout/stderr
 capture and complete text under the shared 64 MiB capture/result ceilings,
 explicit incomplete errors with output tails on overflow, progress notifications when a token is
 supplied, and the hard `--timeout-seconds` deadline (default 300, range

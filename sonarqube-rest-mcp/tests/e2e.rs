@@ -345,6 +345,152 @@ fn assert_metadata(request: &str) {
     assert!(request.starts_with("GET /api/webservices/list HTTP/"));
 }
 
+async fn semantic_call(client: &Client, name: &str, args: Value) -> Value {
+    let result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new(name.to_owned())
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
+}
+
+// Requirement: (SONAR-001) | specs/sonarqube/spec.md#requirement-sonar-001-safe-read-access
+// Typed calls retain live authorization and project preflight.
+// Scenario: (SONAR-001-a) | specs/sonarqube/spec.md#scenario-authenticated-encoded-reads
+// Metadata and exact encoded issue scope precede a successful issue read.
+// Scenario: (SONAR-001-f) | specs/sonarqube/spec.md#scenario-issue-search-requires-project-preflight
+// A non-project scope does not reach issue search.
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
+// Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
+// Proves: SonarQube modes expose typed JSON operations under live metadata policy.
+// Flow: launch each mode, inspect tools, query fixture metadata and endpoints, and reject disallowed requests.
+#[tokio::test]
+async fn semantic_tool_mode_and_live_policy() {
+    let help = tokio::process::Command::new(env!("CARGO_BIN_EXE_sonarqube-rest-mcp"))
+        .arg("--help")
+        .output()
+        .await
+        .unwrap();
+    assert!(help.status.success() && text(&help).contains("--tool-mode"));
+    let invalid = tokio::process::Command::new(env!("CARGO_BIN_EXE_sonarqube-rest-mcp"))
+        .args(["--tool-mode", "invalid"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!invalid.status.success());
+    let fixture = Fixture::start().await;
+    for mode in [None, Some("direct"), Some("codemode")] {
+        let mut command = fixture.command(true, true);
+        if let Some(mode) = mode {
+            command.args(["--tool-mode", mode]);
+        }
+        let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+        let tools = client.peer().list_all_tools().await.unwrap();
+        let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        if mode != Some("codemode") {
+            assert_eq!(names, ["sonarqube_command"]);
+            let catalog = call(&client, &["catalog"]).await;
+            assert!(catalog.get("endpoints").is_some());
+            assert_eq!(catalog["cli"]["tool"], "sonarqube_command");
+            continue;
+        }
+        assert_eq!(names, ["sonarqube_catalog", "sonarqube_get"]);
+        for (name, keys) in [
+            ("sonarqube_catalog", &["cli", "endpoint", "error"][..]),
+            ("sonarqube_get", &["data", "error"][..]),
+        ] {
+            let description = tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap();
+            for key in keys {
+                assert!(description.contains(key), "{description}");
+            }
+        }
+        let unknown = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("sonarqube_command")
+                    .with_arguments(json!({"args":[]}).as_object().unwrap().clone()),
+            )
+            .await;
+        assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
+        let catalog = semantic_call(
+            &client,
+            "sonarqube_catalog",
+            json!({"path":"/api/projects/search"}),
+        )
+        .await;
+        assert!(catalog["endpoint"].is_object(), "{catalog}");
+        assert!(catalog["cli"].get("tool").is_none());
+        assert_eq!(
+            catalog["cli"]["codemode_tools"],
+            json!({"catalog":"sonarqube_catalog", "get":"sonarqube_get"})
+        );
+        assert!(!catalog.to_string().contains("sonarqube_command"));
+        let before = fixture.requests().len();
+        let result = semantic_call(&client, "sonarqube_get", json!({"path":"/api/issues/search","query":{"components":"project:one","issueStatuses":"OPEN"}})).await;
+        assert_eq!(result["data"]["message"], "fixture-success");
+        let requests = fixture.requests();
+        assert_eq!(requests.len(), before + 3);
+        assert_metadata(&requests[before]);
+        assert_get(
+            &requests[before + 1],
+            "/api/components/show",
+            &["component=project:one"],
+        );
+        assert_get(
+            &requests[before + 2],
+            "/api/issues/search",
+            &["components=project:one", "issueStatuses=OPEN"],
+        );
+        let result = semantic_call(
+            &client,
+            "sonarqube_get",
+            json!({"path":"/api/issues/search","query":{"components":"portfolio"}}),
+        )
+        .await;
+        assert!(result["error"].is_string(), "{result}");
+        assert!(result.get("output").is_none());
+        assert_eq!(fixture.requests().len(), before + 5);
+        let result = semantic_call(
+            &client,
+            "sonarqube_get",
+            json!({"path":"/api/projects/search","query":{"q":"-a & λ"}}),
+        )
+        .await;
+        assert_eq!(result["data"]["message"], "fixture-success");
+        assert_get(
+            fixture.requests().last().unwrap(),
+            "/api/projects/search",
+            &["q=-a & λ"],
+        );
+        let bad = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("sonarqube_get").with_arguments(
+                    json!({"path":"/api/projects/search","extra":true})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await;
+        assert!(bad.is_err() || bad.unwrap().is_error == Some(true));
+    }
+}
+
 // Requirement: (SONAR-001) | specs/sonarqube/spec.md#requirement-sonar-001-safe-read-access
 // Approved reads preserve encoded query values and authenticated transport.
 // Scenario: (SONAR-001-a) | specs/sonarqube/spec.md#scenario-authenticated-encoded-reads
@@ -786,11 +932,12 @@ async fn issue_search_requires_project_preflight() {
     }
     let requests = fixture.requests();
     assert_eq!(requests.len(), 8);
-    for (pair, key) in
-        requests
-            .chunks_exact(2)
-            .zip(["portfolio", "mismatch", "array-record", "array-envelope"])
-    {
+    for (pair, key) in requests.as_chunks::<2>().0.iter().zip([
+        "portfolio",
+        "mismatch",
+        "array-record",
+        "array-envelope",
+    ]) {
         assert_metadata(&pair[0]);
         assert_get(
             &pair[1],
@@ -1395,6 +1542,10 @@ async fn bind_and_configuration_safety() {
 // Loopback HTTP exposes the same command adapter and pinned backend permissions.
 // Scenario: (SONAR-003-c) | specs/sonarqube/spec.md#scenario-loopback-http-parity
 // A production HTTP client discovers the tool and executes catalog and GET.
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
 // Proves: loopback HTTP returns the discovered catalog and complete authenticated data.
 // Flow: launch the daemon on loopback, connect an MCP HTTP client, invoke commands and inspect the TLS request.
 #[tokio::test]
@@ -1412,7 +1563,7 @@ async fn loopback_http_parity() {
         .unwrap();
     let url = format!("http://{addr}/mcp");
     let mut connected = None;
-    for _ in 0..100 {
+    for _ in 0..1200 {
         match ().serve(StreamableHttpClientTransport::from_uri(url.clone())).await {
             Ok(client) => {
                 connected = Some(client);
@@ -1456,6 +1607,75 @@ async fn loopback_http_parity() {
     assert_metadata(&requests[0]);
     assert_metadata(&requests[1]);
     assert_auth(&requests[2]);
+    client.close().await.unwrap();
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    let mut child = fixture
+        .command(true, true)
+        .args(["--bind", &addr.to_string(), "--tool-mode", "codemode"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let url = format!("http://{addr}/mcp");
+    let mut client = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match ().serve(StreamableHttpClientTransport::from_uri(url.clone())).await {
+                Ok(client) => break client,
+                Err(_) => {
+                    assert!(child.try_wait().unwrap().is_none());
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Code Mode HTTP server started");
+    let mut names: Vec<_> = client
+        .peer()
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["sonarqube_catalog", "sonarqube_get"]);
+    let rejected = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("sonarqube_command").with_arguments(serde_json::Map::new()),
+        )
+        .await;
+    assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
+    assert!(
+        semantic_call(
+            &client,
+            "sonarqube_catalog",
+            json!({"path":"/api/projects/search"})
+        )
+        .await["endpoint"]
+            .is_object()
+    );
+    assert_eq!(
+        semantic_call(
+            &client,
+            "sonarqube_get",
+            json!({"path":"/api/projects/search"})
+        )
+        .await["data"]["message"],
+        "fixture-success"
+    );
+    assert!(
+        semantic_call(
+            &client,
+            "sonarqube_get",
+            json!({"path":"/api/users/create"})
+        )
+        .await["error"]
+            .is_string()
+    );
     client.close().await.unwrap();
     child.kill().await.unwrap();
     child.wait().await.unwrap();

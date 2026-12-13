@@ -8,7 +8,7 @@ use crate::attachments::{
 };
 use crate::merge_watch::{MergeWatchAction, MergeWatchRegistry, WatchSnapshot};
 use crate::{merge_events, merge_watch, transport};
-use cmd_mcp::{CallTimer, CmdResult, canonicalize_cwd, run_cmd, serialize_bounded};
+use cmd_mcp::{CallTimer, CmdResult, canonicalize_cwd, run_cmd, serialize_execution_for_mode};
 use git_support::{RepoIdentity, parse_allow_list};
 use rmcp::{
     ErrorData, ServerHandler,
@@ -31,6 +31,7 @@ const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal 
 const MERGE_WATCH_TOOL_DESCRIPTION: &str = "Create, inspect, or cancel an in-memory read-only merge watch. github.com watches are unrestricted; other hosts require startup --allow-repo host authorization or --fixed-repo. Omit pr to watch every newly merged PR in a repository for the lifetime of this server process; repository watches reject ttl_seconds and stay Watching after merges. Supply a positive pr for the compatible legacy single-PR watch, whose ttl_seconds defaults to 86400 and is limited to 1..=604800. Unless startup --fixed-repo is set, create requires repo; fixed mode rejects every request repo field. Polls use native gh authentication and canonical repository targeting. Matching merges are pushed on github.pr.merged Events streams. Different create calls receive independent repository-watch IDs; disconnecting a stream or session does not cancel a watch. Watches are lost on restart and never merge.";
 
 pub(crate) struct GitHubServer {
+    pub(super) tool_mode: cmd_mcp::ToolMode,
     pub(super) write: bool,
     pub(super) allowed_repos: Vec<RepoIdentity>,
     pub(super) fixed_repo: Option<RepoIdentity>,
@@ -45,6 +46,7 @@ pub(crate) struct GitHubServer {
 impl Clone for GitHubServer {
     fn clone(&self) -> Self {
         Self {
+            tool_mode: self.tool_mode,
             write: self.write,
             allowed_repos: self.allowed_repos.clone(),
             fixed_repo: self.fixed_repo.clone(),
@@ -106,28 +108,29 @@ impl GitHubServer {
         ctx: RequestContext<RoleServer>,
     ) -> String {
         let _timer = CallTimer::new(PREFIX, "gh_command");
+        let render = |result| serialize_execution_for_mode(result, self.tool_mode);
         let args = request.args.as_deref().unwrap_or_default();
         if self.fixed_repo.is_some() && (request.repo.is_some() || request.cwd.is_some()) {
-            return serialize_bounded(CmdResult::err(
+            return render(CmdResult::err(
                 "Request repo and cwd overrides are disabled by startup --fixed-repo",
             ));
         }
         if request.command == "help" {
-            return serialize_bounded(CmdResult {
+            return render(CmdResult {
                 output: vec![include_str!("../../command-policy.md").into()],
                 exit_code: Some(0),
                 ..CmdResult::default()
             });
         }
         if request.command == "pr-diff-link" {
-            return serialize_bounded(self.pr_diff_link(&request).unwrap_or_else(CmdResult::err));
+            return render(self.pr_diff_link(&request).unwrap_or_else(CmdResult::err));
         }
         let (write, has_body) = match check_gh_safety(&request.command, args) {
             Ok(write) => write,
-            Err(error) => return serialize_bounded(CmdResult::err(error)),
+            Err(error) => return render(CmdResult::err(error)),
         };
         if write && !self.write {
-            return serialize_bounded(CmdResult::err(
+            return render(CmdResult::err(
                 "Blocked GitHub write operation because the server was not started with --write",
             ));
         }
@@ -136,7 +139,7 @@ impl GitHubServer {
         } else {
             match canonicalize_cwd(request.cwd.as_deref()) {
                 Ok(cwd) => cwd,
-                Err(error) => return serialize_bounded(CmdResult::err(error)),
+                Err(error) => return render(CmdResult::err(error)),
             }
         };
         let repo = if let Some(repo) = &self.fixed_repo {
@@ -163,18 +166,18 @@ impl GitHubServer {
         };
         let repo = match repo {
             Ok(repo) => repo,
-            Err(error) => return serialize_bounded(CmdResult::err(error)),
+            Err(error) => return render(CmdResult::err(error)),
         };
         if !write
             && self.fixed_repo.is_none()
             && let Err(error) = require_allowed_read_host(&repo, &self.allowed_repos)
         {
-            return serialize_bounded(CmdResult::err(error));
+            return render(CmdResult::err(error));
         }
         let prepared =
             match self.prepare_request_attachments(&request, args, write, has_body, &repo) {
                 Ok(prepared) => prepared,
-                Err(error) => return serialize_bounded(CmdResult::err(error)),
+                Err(error) => return render(CmdResult::err(error)),
             };
         let mut cmd = Command::new("gh");
         if let Some(cwd) = cwd {
@@ -188,13 +191,11 @@ impl GitHubServer {
         let label = format!("gh {} {} (--repo {})", request.command, args[0], repo);
         if let Some(prepared) = prepared.as_ref() {
             add_attachment_args(&mut cmd, prepared);
-            return run_attachment_write(&mut cmd, prepared, &label, self.timeout).await;
+            return render(run_attachment_write(&mut cmd, prepared, &label, self.timeout).await);
         }
         let progress =
             transport::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
-        cmd_mcp::serialize_execution(
-            run_cmd(&mut cmd, PREFIX, &label, self.timeout, progress).await,
-        )
+        render(run_cmd(&mut cmd, PREFIX, &label, self.timeout, progress).await)
     }
 
     fn pr_diff_link(&self, request: &GhCommandRequest) -> Result<CmdResult, String> {
@@ -250,12 +251,15 @@ impl GitHubServer {
     }
 
     async fn pr_merge_watch(&self, arguments: Value) -> CallToolResult {
+        let tool_error = |error: String| watch_error(error, self.tool_mode);
         if self.fixed_repo.is_some()
             && arguments
                 .as_object()
                 .is_some_and(|object| object.contains_key("repo"))
         {
-            return tool_error("repo is not accepted when the server starts with --fixed-repo");
+            return tool_error(
+                "repo is not accepted when the server starts with --fixed-repo".into(),
+            );
         }
 
         let action = match merge_watch::parse_request(arguments) {
@@ -273,12 +277,12 @@ impl GitHubServer {
                 } else {
                     let Some(repo) = repo else {
                         return tool_error(
-                            "repo is required unless the server starts with --fixed-repo",
+                            "repo is required unless the server starts with --fixed-repo".into(),
                         );
                     };
                     match parse_allow_list(&repo) {
                         Some(repo) => repo,
-                        None => return tool_error("Invalid GitHub repository"),
+                        None => return tool_error("Invalid GitHub repository".into()),
                     }
                 };
                 if self.fixed_repo.is_none()
@@ -287,10 +291,10 @@ impl GitHubServer {
                     return tool_error(error);
                 }
                 if repo.to_string().len() > merge_watch::MAX_REPO_BYTES {
-                    return tool_error("repo exceeds the maximum supported length");
+                    return tool_error("repo exceeds the maximum supported length".into());
                 }
                 match self.merge_watches.create(repo, pr, ttl_seconds).await {
-                    Ok(snapshot) => return watch_success(snapshot, true),
+                    Ok(snapshot) => return watch_success(snapshot, true, self.tool_mode),
                     Err(error) => return tool_error(error),
                 }
             }
@@ -305,7 +309,7 @@ impl GitHubServer {
                 }
             }
         };
-        watch_success(snapshot, false)
+        watch_success(snapshot, false, self.tool_mode)
     }
 }
 
@@ -425,26 +429,35 @@ pub(super) fn merge_watch_tool(fixed_repo: bool) -> Tool {
     .expect("static PR merge-watch MCP tool schema")
 }
 
-fn tool_error(error: impl Into<String>) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(error.into())])
+fn watch_error(error: impl Into<String>, mode: cmd_mcp::ToolMode) -> CallToolResult {
+    let message = error.into();
+    let text = match mode {
+        cmd_mcp::ToolMode::Direct => message,
+        cmd_mcp::ToolMode::Codemode => cmd_mcp::serialize_json_execution(CmdResult::err(message)),
+    };
+    CallToolResult::error(vec![ContentBlock::text(text)])
 }
 
-fn watch_success(snapshot: WatchSnapshot, include_event: bool) -> CallToolResult {
+fn watch_success(
+    snapshot: WatchSnapshot,
+    include_event: bool,
+    mode: cmd_mcp::ToolMode,
+) -> CallToolResult {
     let mut record = match serde_json::to_value(snapshot) {
         Ok(record) => record,
-        Err(_) => return tool_error("Could not serialize merge-watch status"),
+        Err(_) => return watch_error("Could not serialize merge-watch status", mode),
     };
     if include_event {
         let watch_id = match record.get("watch_id").and_then(Value::as_str) {
             Some(watch_id) => watch_id.to_owned(),
-            None => return tool_error("Could not serialize merge-watch status"),
+            None => return watch_error("Could not serialize merge-watch status", mode),
         };
         record["event"] = json!("github.pr.merged");
         record["event_args"] = json!({"watch_id":watch_id});
     }
     let text = match serde_json::to_string(&record) {
         Ok(text) if text.len() <= merge_watch::MAX_RESPONSE_BYTES => text,
-        _ => return tool_error("Merge-watch status exceeds the bounded response size"),
+        _ => return watch_error("Merge-watch status exceeds the bounded response size", mode),
     };
     CallToolResult::success(vec![ContentBlock::text(text)])
 }

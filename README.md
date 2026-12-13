@@ -7,13 +7,22 @@ tools. They can reduce per-request approvals only within those limits; these
 wrappers are not OS sandboxes and do not make autonomous execution
 unconditionally safe.
 
-Most executable servers expose one or two tools over native CLIs; offline
-`--help` and progressive catalogs reveal operations on demand. We recommend
-`mcp.servers.<name>.codemode: false` in OpenCode V2: this design already keeps
-upfront tool schemas small, while Code Mode can add another discovery layer
-without removing the help/catalog step. It exposes tools directly without
-changing their authority; see the [OpenCode MCP server
-documentation](https://opencode.ai/docs/mcp-servers/).
+All 17 servers support `--tool-mode <direct|codemode>`, selected at startup.
+Existing users need no configuration changes: the default is `direct`.
+
+- **Direct mode** (`--tool-mode direct`, or omit the flag) uses minimal tool
+  schemas and progressive offline `--help`/catalog discovery, with YAML or
+  human-readable responses. Pair it with OpenCode `"codemode": false`.
+- **Code Mode** (`--tool-mode codemode`) returns JSON directly from native
+  data. Repository-owned domain servers (`rm-mcp`, `spec-mcp`, `learning-mcp`
+  and the REST servers) expose typed semantic operations; external native-tool
+  wrappers (`git-mcp`, `github-mcp`, `cargo-mcp`, `gradlew-mcp`, `android-mcp`,
+  `ffmpeg-mcp`, `herdr-mcp`, `opencode-mcp` and `blender-mcp`) retain their
+  existing command tool or tools. Pair it with OpenCode `"codemode": true`,
+  which requires `execute` permission.
+
+Both modes retain the same validation and authorization boundaries. See the
+[OpenCode MCP server documentation](https://opencode.ai/docs/mcp-servers/).
 
 Built with [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk), the
 official Rust MCP SDK.
@@ -143,9 +152,9 @@ atomicity; see the [removal guide](rm-mcp/README.md).
 Workspace code and project-authored documentation are licensed under the MIT
 License; see [LICENSE](LICENSE).
 
-## OpenCode V2 example
+## OpenCode V2 examples
 
-This JSONC example configures all 17 executable servers as local stdio
+The Direct mode JSONC example below configures all 17 executable servers as local stdio
 processes. Every entry starts when loaded; remove servers you have not installed
 or do not intend to use. Optional flags are comments only; add flags and values
 as separate `command` array items. `cwd` sets the OpenCode child-process
@@ -157,6 +166,30 @@ references expand to empty strings. Path and site names below are
 example-defined substitutions; credential names must be supported by the
 server or native CLI. Omit optional site flags for catalog-only use and remove
 unused optional credential mappings.
+
+`--tool-mode direct` is explicit in the first entry and omitted elsewhere,
+where it has the same default effect. To use Code Mode instead, add
+`"--tool-mode", "codemode"` to each desired server's `command` array and set
+that entry's `"codemode": true`; keep its other startup arguments, environment
+and `cwd` as needed. For example, this is a standalone Code Mode configuration
+for a catalog-only server (and requires OpenCode `execute` permission):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "confluence-rest-mcp": {
+        "type": "local",
+        "command": ["confluence-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true
+      }
+    }
+  }
+}
+```
+
+### Direct mode: all 17 servers
 
 | Group | Variables and purpose |
 | --- | --- |
@@ -174,7 +207,7 @@ unused optional credential mappings.
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT,
         // --gerrit-site "{env:GERRIT_SITE}" (catalog only when omitted),
         // --gerrit-ca-cert FILE (requires --gerrit-site).
-        "command": ["gerrit-rest-mcp"],
+        "command": ["gerrit-rest-mcp", "--tool-mode", "direct"],
         "codemode": false,
         "environment": {
           "GERRIT_USERNAME": "{env:GERRIT_USERNAME}",

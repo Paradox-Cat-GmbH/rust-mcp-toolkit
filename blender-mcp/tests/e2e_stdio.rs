@@ -18,7 +18,12 @@ struct Client {
 
 impl Client {
     async fn start(path: &str, cwd: &Path) -> Self {
+        Self::start_mode(path, cwd, &[]).await
+    }
+
+    async fn start_mode(path: &str, cwd: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_blender-mcp"))
+            .args(args)
             .env("PATH", path)
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -100,6 +105,88 @@ impl Client {
     async fn close(mut self) {
         self.child.kill().await.unwrap();
         self.child.wait().await.unwrap();
+    }
+}
+
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
+// Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
+// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
+// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
+// Proves: Blender startup modes retain the tool interface and present results appropriately.
+// Flow: launch each mode with a fixture, inspect tools and compare successful and rejected calls.
+#[tokio::test]
+async fn tool_mode_startup_and_result_presentation() {
+    let binary = env!("CARGO_BIN_EXE_blender-mcp");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for text in ["--tool-mode", "direct", "codemode"] {
+        assert!(help.contains(text), "{help}");
+    }
+    let invalid = std::process::Command::new(binary)
+        .args(["--tool-mode", "invalid"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
+
+    let temp = TempDir::new().unwrap();
+    let fake = temp.path().join("blender");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf 'fixture stdout\\n'\nprintf 'fixture stderr\\n' >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        temp.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut baseline = None;
+    let mut direct_error = None;
+    for (mode, flags) in [
+        ("default", vec![]),
+        ("direct", vec!["--tool-mode", "direct"]),
+        ("codemode", vec!["--tool-mode", "codemode"]),
+    ] {
+        let mut client = Client::start_mode(&path, temp.path(), &flags).await;
+        let tools = client.request("tools/list", json!({})).await["result"]["tools"].clone();
+        assert_eq!(tools.as_array().unwrap().len(), 1);
+        assert_eq!(tools[0]["name"], "blender_command");
+        if let Some(expected) = &baseline {
+            assert_eq!(&tools, expected);
+        } else {
+            baseline = Some(tools);
+        }
+        let success = client.call(json!({"args":[]})).await;
+        let error = client
+            .call(json!({"args":[], "cwd":temp.path().join("missing")}))
+            .await;
+        if mode == "codemode" {
+            let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
+            assert_eq!(success.exit_code, Some(0));
+            assert_eq!(success.output.concat(), "fixture stdout\n");
+            assert_eq!(success.stderr.concat(), "fixture stderr\n");
+            let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
+            assert!(error.error.unwrap().contains("Invalid cwd"));
+        } else {
+            assert_eq!(
+                success,
+                "exit_code: 0\n\nstdout:\nfixture stdout\n\n\nstderr:\nfixture stderr\n"
+            );
+            assert!(error.starts_with("error: Invalid cwd"));
+            if let Some(expected) = &direct_error {
+                assert_eq!(&error, expected);
+            } else {
+                direct_error = Some(error);
+            }
+        }
+        client.close().await;
     }
 }
 

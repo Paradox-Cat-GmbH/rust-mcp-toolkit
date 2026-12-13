@@ -1,7 +1,7 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, canonicalize_cwd, parse_timeout_seconds,
-    progress_reporter, run_cmd, serialize_bounded, serve_http,
+    progress_reporter, run_cmd, serialize_execution_for_mode, serve_http,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
@@ -15,6 +15,9 @@ const PREFIX: &str = "cargo-mcp";
 #[derive(Parser)]
 #[command(name = "cargo-mcp", about = "MCP server for cargo operations")]
 struct Cli {
+    /// Tool presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Serve over HTTP instead of stdio. Bind to the given host:port.
     #[arg(long = "bind", value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
@@ -27,6 +30,7 @@ struct Cli {
 #[derive(Clone)]
 struct CargoServer {
     timeout: Duration,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 const APPROVED_COMMANDS: &[&str] = &[
@@ -182,11 +186,11 @@ impl CargoServer {
         );
         let args_vec = args.as_deref().unwrap_or(&[]);
         if let Err(e) = check_cargo_safety(&command, args_vec) {
-            return serialize_bounded(CmdResult::err(e));
+            return serialize_execution_for_mode(CmdResult::err(e), self.tool_mode);
         }
         let validated_cwd = match canonicalize_cwd(cwd.as_deref()) {
             Ok(cwd) => cwd,
-            Err(e) => return serialize_bounded(CmdResult::err(e)),
+            Err(e) => return serialize_execution_for_mode(CmdResult::err(e), self.tool_mode),
         };
 
         let mut cmd = Command::new("cargo");
@@ -201,7 +205,7 @@ impl CargoServer {
             }
         }
         let progress = progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
-        cmd_mcp::serialize_execution(
+        serialize_execution_for_mode(
             run_cmd(
                 &mut cmd,
                 PREFIX,
@@ -210,6 +214,7 @@ impl CargoServer {
                 progress,
             )
             .await,
+            self.tool_mode,
         )
     }
 }
@@ -218,13 +223,17 @@ impl CargoServer {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let timeout = Duration::from_secs(cli.timeout_seconds);
+    let tool_mode = cli.tool_mode;
 
     eprintln!("cargo_mcp: starting MCP server");
 
     if let Some(bind_addr) = cli.bind {
-        serve_http(&bind_addr, "cargo_mcp", move || Ok(CargoServer { timeout })).await?;
+        serve_http(&bind_addr, "cargo_mcp", move || {
+            Ok(CargoServer { timeout, tool_mode })
+        })
+        .await?;
     } else {
-        CargoServer { timeout }
+        CargoServer { timeout, tool_mode }
             .serve(stdio())
             .await?
             .waiting()

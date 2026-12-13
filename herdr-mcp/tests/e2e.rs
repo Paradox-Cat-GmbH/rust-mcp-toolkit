@@ -606,6 +606,80 @@ async fn http_smoke(
     address
 }
 
+async fn codemode_http_smoke(fixture: &Fixture) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let bind = address.to_string();
+    let (mut server, _, endpoint, _diagnostics) =
+        start_http_server(fixture, &["--bind", &bind, "--tool-mode", "codemode"]).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let session = initialize_http_mcp(&client, &endpoint).await;
+    let notification = http_mcp_post(
+        &client,
+        &endpoint,
+        Some(&session),
+        http_mcp_message("notifications/initialized", None, json!({})),
+    )
+    .await;
+    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
+    let listing = http_mcp_response(
+        http_mcp_post(
+            &client,
+            &endpoint,
+            Some(&session),
+            http_mcp_message("tools/list", Some(2), json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listing["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["result"]["tools"][0]["name"], "herdr_command");
+    let success = http_mcp_response(
+        http_mcp_post(
+            &client,
+            &endpoint,
+            Some(&session),
+            http_mcp_message(
+                "tools/call",
+                Some(3),
+                json!({"name":"herdr_command", "arguments":{"args":["workspace", "list"]}}),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(!is_tool_error(&success));
+    let result: cmd_mcp::CmdResult = serde_json::from_str(&response_text(&success)).unwrap();
+    assert_eq!(result.exit_code, Some(0));
+    assert!(result.output.concat().contains("literal"));
+    let before = fixture.invocations();
+    let rejected = http_mcp_response(
+        http_mcp_post(
+            &client,
+            &endpoint,
+            Some(&session),
+            http_mcp_message(
+                "tools/call",
+                Some(4),
+                json!({"name":"herdr_command", "arguments":{"args":["pane", "close", "pane-id"]}}),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(is_tool_error(&rejected));
+    let result: cmd_mcp::CmdResult = serde_json::from_str(&response_text(&rejected)).unwrap();
+    assert!(result.error.unwrap().contains("--write"));
+    assert_eq!(fixture.invocations(), before);
+    server.start_kill().unwrap();
+    server.wait().await.unwrap();
+}
+
 fn response_text(response: &Value) -> String {
     response["result"]["content"]
         .as_array()
@@ -622,6 +696,99 @@ fn is_tool_error(response: &Value) -> bool {
 
 fn owned_args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
+// Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
+// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
+// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
+// Proves: Herdr startup modes retain the tool interface and present results appropriately, including the HTTP mutation gate.
+// Flow: launch each mode with a fixture, inspect tools and compare successful and rejected calls, then repeat discovery and the read-only gate over codemode HTTP.
+#[tokio::test]
+async fn tool_mode_startup_and_result_presentation() {
+    let fixture = Fixture::new();
+    let help = fixture.server_command(&["--help"]).output().await.unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for text in ["--tool-mode", "direct", "codemode"] {
+        assert!(help.contains(text), "{help}");
+    }
+    let invalid = fixture
+        .server_command(&["--tool-mode", "invalid"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
+    let mut baseline = None;
+    let mut direct_error = None;
+    for (mode, flags) in [
+        ("default", vec![]),
+        ("direct", vec!["--tool-mode", "direct"]),
+        ("codemode", vec!["--tool-mode", "codemode"]),
+    ] {
+        let mut client = start_stdio(fixture.server_command(&flags)).await;
+        let tools = list_tools(&client).await["result"]["tools"].clone();
+        assert_eq!(tools.as_array().unwrap().len(), 1);
+        assert_eq!(tools[0]["name"], "herdr_command");
+        if let Some(expected) = &baseline {
+            assert_eq!(&tools, expected);
+        } else {
+            baseline = Some(tools);
+        }
+        let success = call(&mut client, owned_args(&["workspace", "list"])).await;
+        let error = call(&mut client, owned_args(&["pane", "close", "pane-id"])).await;
+        let help = call(&mut client, owned_args(&["--help"])).await;
+        assert!(!is_tool_error(&success));
+        assert!(is_tool_error(&error));
+        let success = response_text(&success);
+        let error = response_text(&error);
+        let help = response_text(&help);
+        if mode == "codemode" {
+            let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
+            assert_eq!(success.exit_code, Some(0));
+            assert!(success.output.concat().contains("literal"));
+            assert!(success.stderr.concat().contains("fixture diagnostic"));
+            let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
+            assert!(error.error.unwrap().contains("--write"));
+            let help: cmd_mcp::CmdResult = serde_json::from_str(&help).unwrap();
+            assert!(help.output.concat().contains("workspace"));
+        } else {
+            assert_eq!(
+                success,
+                "exit_code: 0\n\nstdout:\nstdout: λ ; $() literal\n\n\nstderr:\nstderr: fixture diagnostic λ\n"
+            );
+            assert!(error.contains("--write"));
+            assert!(help.contains("workspace"));
+            if let Some(expected) = &direct_error {
+                assert_eq!(&error, expected);
+            } else {
+                direct_error = Some(error);
+            }
+        }
+        client.close().await.unwrap();
+    }
+    let failure = Fixture::new_with_query_mode("nonzero");
+    let mut client =
+        start_stdio(failure.server_command(&["--write", "--tool-mode", "codemode"])).await;
+    let response = call(
+        &mut client,
+        owned_args(&[
+            "worktree",
+            "create",
+            "--workspace",
+            "parent",
+            "--branch",
+            "feature",
+        ]),
+    )
+    .await;
+    assert!(is_tool_error(&response));
+    let result: cmd_mcp::CmdResult = serde_json::from_str(&response_text(&response)).unwrap();
+    assert_eq!(result.exit_code, Some(9));
+    client.close().await.unwrap();
+    codemode_http_smoke(&fixture).await;
 }
 
 // Evaluates a typed pane command through POSIX sh, with fake launchers first on PATH.

@@ -49,7 +49,7 @@ If token redaction would make two object keys identical, the complete response S
 
 ### Requirement: CONF-002 Offline progressive catalog
 
-The server SHALL expose exactly `confluence_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Without a site/token, the catalog SHALL work offline and GET SHALL be disabled. Overview SHALL disclose target version, public reference provenance/limitations, categories, authentication/read-only constraints, usage and pagination/response limits. Search/category plus offset/limit SHALL return scoped summaries, and exact endpoint templates SHALL return the same route/query/expansion allowlist used for authorization, with examples and stored-body/CQL guidance. Exact path and filter modes SHALL be exclusive; invalid modes/limits SHALL fail. The catalog SHALL NOT claim patch-specific or live permission/API verification.
+In direct mode the server SHALL expose exactly `confluence_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Codemode is governed by CMD-017. Without a site/token, the catalog SHALL work offline and GET SHALL be disabled. Overview SHALL disclose target version, public reference provenance/limitations, categories, authentication/read-only constraints, usage and pagination/response limits. Search/category plus offset/limit SHALL return scoped summaries, and exact endpoint templates SHALL return the same route/query/expansion allowlist used for authorization, with examples and stored-body/CQL guidance. Exact path and filter modes SHALL be exclusive; invalid modes/limits SHALL fail. The catalog SHALL NOT claim patch-specific or live permission/API verification.
 CLI/catalog guidance and overview SHALL recommend identifying pages through search
 or metadata before fetching bodies. Endpoint-specific guidance SHALL explain
 only needed supported expansions (not Jira-style fields), body-on-demand,
@@ -73,9 +73,9 @@ new response projections/defaults.
 
 ### Requirement: CONF-003 Complete response output
 
-Confluence/catalog payloads SHALL return complete redacted values as readable YAML text with indented fields, lists and literal multiline values, not JSON or JSON encoded inside an `output` string. GET retains its `data` field and catalog retains its own payload fields; genuine string fields remain unchanged apart from redaction and reversible scalar quoting. There are no retrieval handles, completed-output storage or inspection tools. Data shall be complete for the requested remote page; no automatic refetch or pagination occurs. The shared 64 MiB application-result ceiling includes escaping, formatting whitespace and metadata; overflow returns an explicit incomplete error containing a redacted tail. Safe errors remain explicit without exposing withheld HTTP error bodies.
+In direct mode and standalone CLI output, Confluence/catalog payloads SHALL return complete redacted values as readable YAML text with indented fields, lists and literal multiline values, not JSON or JSON encoded inside an `output` string; codemode follows CMD-017. GET retains its `data` field and catalog retains its own payload fields; genuine string fields remain unchanged apart from redaction and reversible scalar quoting. There are no retrieval handles, completed-output storage or inspection tools. Data shall be complete for the requested remote page; no automatic refetch or pagination occurs. The shared 64 MiB application-result ceiling includes escaping, formatting whitespace and metadata; overflow returns an explicit incomplete error containing a redacted tail. Safe errors remain explicit without exposing withheld HTTP error bodies.
 
-Native CLI stdout SHALL carry those YAML values; MCP SHALL present real process status and labeled stdout/stderr. The domain payload SHALL remain unchanged inside stdout, with space reserved for the shared total-response envelope rather than successful partial data.
+Native CLI stdout SHALL carry those YAML values; in direct mode MCP SHALL present real process status and labeled stdout/stderr. The domain payload SHALL remain unchanged inside stdout, with space reserved for the shared total-response envelope rather than successful partial data. Codemode output follows CMD-017.
 
 #### Scenario: (CONF-003-a) Complete JSON without refetching
 - **WHEN** a successful Unicode JSON result contains many rows or a long stored body
@@ -119,7 +119,7 @@ The server SHALL support default MCP stdio and loopback-only unauthenticated Str
 
 ### Requirement: CONF-005 CLI frontends
 
-The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration. Original CA material SHALL be snapshotted for the server lifetime.
+The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `confluence_command` args-only wrapper invoking the trusted companion, with real process streams/status and immutable startup configuration; codemode follows CMD-017. Original CA material SHALL be snapshotted for the server lifetime.
 
 #### Scenario: (CONF-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

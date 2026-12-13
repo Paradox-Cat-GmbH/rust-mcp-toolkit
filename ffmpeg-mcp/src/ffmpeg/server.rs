@@ -5,7 +5,7 @@ use super::{
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, parse_timeout_seconds, progress_reporter, run_cmd,
-    serialize_bounded, serve_http,
+    serialize_execution_for_mode, serve_http,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
@@ -41,12 +41,17 @@ struct Cli {
         value_parser = parse_timeout_seconds
     )]
     timeout_seconds: u64,
+
+    /// Result presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 #[derive(Clone)]
 struct FfmpegServer {
     sandbox_root: PathBuf,
     timeout: Duration,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 /// Request for running ffmpeg with a caller-supplied argument list.
@@ -97,13 +102,18 @@ impl FfmpegServer {
             .as_ref()
             != Some(&self.sandbox_root)
         {
-            return serialize_bounded(CmdResult::err(
-                "Server root pathname changed; its startup directory was moved or is unavailable. Reconnect or restart only this MCP server from the intended checkout.",
-            ));
+            return serialize_execution_for_mode(
+                CmdResult::err(
+                    "Server root pathname changed; its startup directory was moved or is unavailable. Reconnect or restart only this MCP server from the intended checkout.",
+                ),
+                self.tool_mode,
+            );
         }
         let invocation: Invocation = match validate_run_ffmpeg(&self.sandbox_root, &args) {
             Ok(invocation) => invocation,
-            Err(error) => return serialize_bounded(CmdResult::err(error)),
+            Err(error) => {
+                return serialize_execution_for_mode(CmdResult::err(error), self.tool_mode);
+            }
         };
 
         let mut command = build_ffmpeg_command(&invocation, &self.sandbox_root);
@@ -115,7 +125,7 @@ impl FfmpegServer {
         {
             result.error = Some(error);
         }
-        cmd_mcp::serialize_execution(result)
+        serialize_execution_for_mode(result, self.tool_mode)
     }
 }
 
@@ -125,6 +135,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     let server = FfmpegServer {
         sandbox_root,
         timeout: Duration::from_secs(cli.timeout_seconds),
+        tool_mode: cli.tool_mode,
     };
 
     eprintln!("ffmpeg_mcp: starting MCP server");

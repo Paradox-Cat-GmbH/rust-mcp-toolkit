@@ -15,8 +15,8 @@ use rmcp::{
 use serde_json::json;
 use std::time::Duration;
 
-pub(super) async fn serve(timeout: Duration) -> anyhow::Result<()> {
-    McpServer::new(timeout)?
+pub(super) async fn serve(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> anyhow::Result<()> {
+    McpServer::new(timeout, tool_mode)?
         .serve(stdio())
         .await?
         .waiting()
@@ -27,15 +27,17 @@ pub(super) async fn serve(timeout: Duration) -> anyhow::Result<()> {
 struct McpServer {
     commands: OpenCodeCommands,
     tool: Tool,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 impl McpServer {
-    fn new(timeout: Duration) -> anyhow::Result<Self> {
+    fn new(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> anyhow::Result<Self> {
         let tool = serde_json::from_value(OpenCodeCommands::tool_definition())
             .context("Invalid OpenCode command MCP tool schema")?;
         Ok(Self {
             commands: OpenCodeCommands::new(timeout),
             tool,
+            tool_mode,
         })
     }
 }
@@ -89,17 +91,36 @@ impl ServerHandler for McpServer {
         }
 
         let result = match self.commands.call(arguments).await {
-            Ok(CommandResponse::Help(help)) => tool_success(help),
+            Ok(CommandResponse::Help(help)) => {
+                tool_success(if self.tool_mode == cmd_mcp::ToolMode::Direct {
+                    help.to_owned()
+                } else {
+                    cmd_mcp::serialize_execution_for_mode(
+                        cmd_mcp::CmdResult {
+                            output: vec![help.to_owned()],
+                            ..Default::default()
+                        },
+                        self.tool_mode,
+                    )
+                })
+            }
             Ok(CommandResponse::Executed(output)) => {
                 let success = output.is_success();
-                let text = cmd_mcp::serialize_execution(output);
+                let text = cmd_mcp::serialize_execution_for_mode(output, self.tool_mode);
                 if success {
                     tool_success(text)
                 } else {
                     tool_error(text)
                 }
             }
-            Err(error) => tool_error(error),
+            Err(error) => tool_error(if self.tool_mode == cmd_mcp::ToolMode::Direct {
+                error
+            } else {
+                cmd_mcp::serialize_execution_for_mode(
+                    cmd_mcp::CmdResult::err(error),
+                    self.tool_mode,
+                )
+            }),
         };
         Ok(result.into())
     }

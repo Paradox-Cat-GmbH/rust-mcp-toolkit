@@ -50,7 +50,7 @@ XSSI JSON with the Gerrit magic line and LF/CRLF, and plain JSON, SHALL be decod
 
 ### Requirement: GERRIT-002 Offline catalog
 
-The server SHALL expose exactly `gerrit_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Without a site the catalog SHALL work without reading credentials and GET SHALL be disabled. Overview SHALL disclose provenance/reference limitations, categories, authentication/read-only constraints and output/pagination guidance. Case-insensitive search/category filters and offset/limit SHALL provide bounded summaries (default 20, range 1–50; search at most 256 bytes). Exact path SHALL be exclusive with filters/paging and return the executable template/example, allowed query names and primary upstream reference. Invalid categories, modes and offsets SHALL fail. Guidance SHALL disclose identifier restrictions, wrapper pagination bounds, unsupported branch header tokens and inconsistent upstream branch skip documentation; it SHALL not claim compatibility with a specific live deployment.
+In direct mode the server SHALL expose exactly `gerrit_command`, forwarding literal CLI arguments; `catalog` and `get` SHALL be CLI commands, not separate MCP tools. Codemode is governed by CMD-017. Without a site the catalog SHALL work without reading credentials and GET SHALL be disabled. Overview SHALL disclose provenance/reference limitations, categories, authentication/read-only constraints and output/pagination guidance. Case-insensitive search/category filters and offset/limit SHALL provide bounded summaries (default 20, range 1–50; search at most 256 bytes). Exact path SHALL be exclusive with filters/paging and return the executable template/example, allowed query names and primary upstream reference. Invalid categories, modes and offsets SHALL fail. Guidance SHALL disclose identifier restrictions, wrapper pagination bounds, unsupported branch header tokens and inconsistent upstream branch skip documentation; it SHALL not claim compatibility with a specific live deployment.
 
 #### Scenario: (GERRIT-002-a) Progressive offline discovery
 - **WHEN** an unconfigured client discovers tools and requests overview, filtered/paged summaries, exact details or invalid modes
@@ -60,9 +60,9 @@ The server SHALL expose exactly `gerrit_command`, forwarding literal CLI argumen
 
 ### Requirement: GERRIT-003 Complete bounded output
 
-GET/catalog payloads SHALL return complete readable YAML fields/lists/multiline values, with GET under data and no output stores, handles or inspection tools. Raw successful bodies and serialized application results SHALL have 64 MiB ceilings. Overflow SHALL return an explicitly incomplete bounded error with available redacted diagnostic tail, never partial successful data; raw overflow disconnects/deadlines SHALL retain their failure cause and escaped credential redaction.
+In direct mode and standalone CLI output, GET/catalog payloads SHALL return complete readable YAML fields/lists/multiline values; codemode follows CMD-017. GET remains under data and no output stores, handles or inspection tools exist. Raw successful bodies and serialized application results SHALL have 64 MiB ceilings. Overflow SHALL return an explicitly incomplete bounded error with available redacted diagnostic tail, never partial successful data; raw overflow disconnects/deadlines SHALL retain their failure cause and escaped credential redaction.
 
-Native stdout SHALL carry those YAML values; MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope.
+Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope. Codemode output follows CMD-017.
 
 #### Scenario: (GERRIT-003-a) Complete readable payloads
 - **WHEN** a remote result contains long Unicode strings and result arrays
@@ -94,7 +94,7 @@ Default MCP stdio and optional loopback-only unauthenticated Streamable HTTP at 
 
 ### Requirement: GERRIT-005 CLI frontends
 
-The package SHALL ship `gerrit-cli` beside `gerrit-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. MCP SHALL expose one lean `gerrit_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration.
+The package SHALL ship `gerrit-cli` beside `gerrit-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `gerrit_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration; codemode follows CMD-017.
 
 #### Scenario: (GERRIT-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

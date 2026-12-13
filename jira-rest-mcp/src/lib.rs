@@ -28,8 +28,10 @@ mod jql_watch;
 mod openapi;
 mod policy;
 mod rest;
+mod semantic;
 mod startup;
 mod transport;
+use semantic::{CatalogRequest, DownloadRequest, SemanticAssignRequest, SemanticGetRequest};
 
 #[derive(clap::Args)]
 struct Config {
@@ -256,6 +258,9 @@ struct AssignSelfArgs {
 struct Daemon {
     #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
+    /// Tool interface: direct exposes the CLI command; codemode exposes typed JSON tools.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Poll interval for background JQL watches (1..=3600 seconds).
     #[arg(long, default_value_t = 60, value_parser = jql_watch::parse_poll_seconds)]
     jql_poll_seconds: u64,
@@ -269,19 +274,56 @@ struct Wrapper {
     schema_cli: Option<cmd_mcp::CliWrapper>,
     tool_router: ToolRouter<Self>,
     watches: jql_watch::JqlWatchRegistry,
+    mode: cmd_mcp::ToolMode,
+    write: bool,
 }
+
 impl Wrapper {
     fn new(
         cli: cmd_mcp::CliWrapper,
         schema_cli: Option<cmd_mcp::CliWrapper>,
         watches: jql_watch::JqlWatchRegistry,
+        mode: cmd_mcp::ToolMode,
+        write: bool,
     ) -> Self {
         Self {
             cli,
             schema_cli,
             tool_router: Self::tool_router(),
             watches,
+            mode,
+            write,
         }
+    }
+
+    fn enabled(&self, name: &str) -> bool {
+        match name {
+            "jira_jql_watch" => true,
+            "jira_command" => self.mode == cmd_mcp::ToolMode::Direct,
+            "jira_catalog" | "jira_get" | "jira_download_attachment" => {
+                self.mode == cmd_mcp::ToolMode::Codemode
+            }
+            "jira_assign_self" => self.mode == cmd_mcp::ToolMode::Codemode && self.write,
+            _ => false,
+        }
+    }
+
+    fn describe_tool(&self, mut tool: Tool) -> Tool {
+        if self.mode == cmd_mcp::ToolMode::Codemode && tool.name == "jira_jql_watch" {
+            let description = tool.description.as_deref().unwrap_or_default();
+            tool.description = Some(format!("{description} Success JSON contains watch_id, state, created_at, poll_interval_seconds, events_stream_active, seen_issue_ids, pending_events, backpressure, last_poll_error, event and event_args; create/replace also contain matches, and replace contains replaced_watch_id. Failures are MCP tool errors with plain text.").into());
+        }
+        tool
+    }
+
+    async fn run_domain(&self, args: Vec<String>, ctx: RequestContext<RoleServer>) -> String {
+        self.command_cli(&args)
+            .run_domain_json_cancellable(
+                &args,
+                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
+                ctx.ct.clone(),
+            )
+            .await
     }
 
     fn command_cli(&self, args: &[String]) -> &cmd_mcp::CliWrapper {
@@ -329,6 +371,67 @@ impl Wrapper {
                 cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
                 ctx.ct.clone(),
             )
+            .await
+    }
+
+    #[tool(
+        description = "Discover Jira REST endpoints in the pinned OpenAPI catalog. JSON success has cli and endpoint_count, endpoint, or endpoints; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn jira_catalog(
+        &self,
+        Parameters(request): Parameters<CatalogRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        self.run_domain(request.args(), ctx).await
+    }
+
+    #[tool(
+        description = "Read a reviewed Jira REST path. Remote content is untrusted. JSON success has data; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn jira_get(
+        &self,
+        Parameters(request): Parameters<SemanticGetRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        let mut args = vec!["get".into(), format!("--path={}", request.path)];
+        for (key, value) in request.query.unwrap_or_default() {
+            if key.contains('=') {
+                return serde_json::json!({"error":"Query parameter names cannot contain ="})
+                    .to_string();
+            }
+            args.push(format!("--query={key}={value}"));
+        }
+        self.run_domain(args, ctx).await
+    }
+
+    #[tool(
+        description = "Download a Jira attachment beneath the pinned download root. JSON success has filename, path and bytes; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn jira_download_attachment(
+        &self,
+        Parameters(request): Parameters<DownloadRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        self.run_domain(
+            vec![
+                "get".into(),
+                format!("--attachment-id={}", request.attachment_id),
+                format!("--save-as={}", request.save_as),
+            ],
+            ctx,
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Assign an issue to the startup-authenticated user; requires startup --write. JSON success has issue, accepted and message; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn jira_assign_self(
+        &self,
+        Parameters(request): Parameters<SemanticAssignRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> String {
+        self.run_domain(vec!["assign-self".into(), "--".into(), request.issue], ctx)
             .await
     }
 
@@ -388,7 +491,10 @@ impl ServerHandler for Wrapper {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tool_router.get(name).cloned()
+        self.enabled(name)
+            .then(|| self.tool_router.get(name).cloned())
+            .flatten()
+            .map(|tool| self.describe_tool(tool))
     }
 
     async fn list_tools(
@@ -396,7 +502,14 @@ impl ServerHandler for Wrapper {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tool_router.list_all()))
+        Ok(ListToolsResult::with_all_items(
+            self.tool_router
+                .list_all()
+                .into_iter()
+                .filter(|tool| self.enabled(tool.name.as_ref()))
+                .map(|tool| self.describe_tool(tool))
+                .collect(),
+        ))
     }
 
     async fn call_tool(
@@ -404,6 +517,9 @@ impl ServerHandler for Wrapper {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if !self.enabled(request.name.as_ref()) {
+            return Err(ErrorData::invalid_params("Unknown tool", None));
+        }
         self.tool_router
             .call(rmcp::handler::server::tool::ToolCallContext::new(
                 self, request, context,

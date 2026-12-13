@@ -2358,6 +2358,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rmcp",
+ "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",

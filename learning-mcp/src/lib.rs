@@ -10,7 +10,7 @@ mod validation;
 use chrono::{NaiveDate, Utc};
 use model::{Dataset, Issue, Record};
 use serde_json::{Value, json};
-pub use server::LearningServer;
+pub use server::{LearningCodemodeServer, LearningServer};
 pub use storage::Repository;
 
 mod cli;

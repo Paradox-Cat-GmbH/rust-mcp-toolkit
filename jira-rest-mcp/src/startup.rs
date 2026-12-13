@@ -20,6 +20,7 @@ pub(crate) const PROTECTED_FLAGS: &[&str] = &[
     "--jql-poll-seconds",
     "--openapi-url",
     "--openapi-snapshot",
+    "--tool-mode",
 ];
 
 pub(crate) fn companion_args(
@@ -146,6 +147,9 @@ async fn companion_wrappers(
         super::catalog::validate_document(document)?;
         cli = cli.with_startup_file("--openapi-snapshot", document)?;
     }
+    if daemon.tool_mode == cmd_mcp::ToolMode::Codemode {
+        cli = cli.with_json_output();
+    }
     let (schema_cli, cli) = if document.is_some() {
         let schema_free_cli = cli.clone().without_startup_option("--openapi-snapshot")?;
         (Some(cli), schema_free_cli)
@@ -186,7 +190,13 @@ pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
         daemon.jql_poll_seconds,
         Duration::from_secs(daemon.config.timeout_seconds),
     );
-    let server = super::Wrapper::new(cli, schema_cli, watches.clone());
+    let server = super::Wrapper::new(
+        cli,
+        schema_cli,
+        watches.clone(),
+        daemon.tool_mode,
+        daemon.config.write,
+    );
     let serve_result = if let Some(bind) = daemon.bind {
         let shutdown_watches = watches.clone();
         serve_http_with_shutdown(

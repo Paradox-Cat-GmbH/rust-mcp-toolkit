@@ -1,7 +1,7 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, parse_timeout_seconds, progress_reporter, run_cmd,
-    serialize_bounded, serve_http,
+    serialize_execution_for_mode, serve_http,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
@@ -16,6 +16,9 @@ const PREFIX: &str = "gradlew-mcp";
 #[derive(Parser)]
 #[command(name = "gradlew-mcp", about = "MCP server for gradlew operations")]
 struct Cli {
+    /// Tool presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Add --no-daemon flag to gradlew
     #[arg(long = "daemon")]
     daemon: bool,
@@ -39,6 +42,7 @@ struct Cli {
 
 #[derive(Clone)]
 struct GradlewServer {
+    tool_mode: cmd_mcp::ToolMode,
     daemon: bool,
     online: bool,
     build_cache: bool,
@@ -109,12 +113,12 @@ impl GradlewServer {
         );
         let args_vec = args.as_deref().unwrap_or(&[]);
         if let Err(e) = check_gradlew_safety(&command, args_vec) {
-            return serialize_bounded(CmdResult::err(e));
+            return serialize_execution_for_mode(CmdResult::err(e), self.tool_mode);
         }
 
         let cwd = match cmd_mcp::canonicalize_cwd(cwd.as_deref()) {
             Ok(cwd) => cwd,
-            Err(e) => return serialize_bounded(CmdResult::err(e)),
+            Err(e) => return serialize_execution_for_mode(CmdResult::err(e), self.tool_mode),
         };
         let gradlew_path = cwd
             .as_ref()
@@ -144,7 +148,7 @@ impl GradlewServer {
             }
         }
         let progress = progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
-        cmd_mcp::serialize_execution(
+        serialize_execution_for_mode(
             run_cmd(
                 &mut cmd,
                 PREFIX,
@@ -153,6 +157,7 @@ impl GradlewServer {
                 progress,
             )
             .await,
+            self.tool_mode,
         )
     }
 }
@@ -165,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
     let online = cli.online;
     let build_cache = cli.build_cache;
     let timeout = Duration::from_secs(cli.timeout_seconds);
+    let tool_mode = cli.tool_mode;
 
     eprintln!(
         "gradlew_mcp: starting MCP server (daemon={}, online={}, build_cache={}, timeout_seconds={})",
@@ -174,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(bind_addr) = cli.bind {
         serve_http(&bind_addr, "gradlew_mcp", move || {
             Ok(GradlewServer {
+                tool_mode,
                 daemon,
                 online,
                 build_cache,
@@ -183,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     } else {
         let gradlew_server = GradlewServer {
+            tool_mode,
             daemon,
             online,
             build_cache,

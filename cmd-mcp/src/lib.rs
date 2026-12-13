@@ -26,9 +26,20 @@ pub use cli_args::{CatalogArgs, add_cli_examples, query_values};
 pub use cli_wrapper::{CliCommandRequest, CliWrapper, emit_cli_output, inherited_directory};
 pub use output::{
     OUTPUT_LIMIT, ResponseTail, run_cmd, run_cmd_with_stdin, serialize_cli_error,
-    serialize_cli_structured, serialize_execution, serialize_structured,
+    serialize_cli_structured, serialize_execution, serialize_execution_for_mode,
+    serialize_json_execution, serialize_json_value, serialize_structured,
     serialize_structured_error,
 };
+
+/// Select `--tool-mode <direct|codemode>` to control tool presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ToolMode {
+    /// Direct LLM tool invocation with minimal tool definitions and progressive CLI discovery.
+    #[default]
+    Direct,
+    /// OpenCode native Code Mode with structured JSON outputs and semantic operations where applicable.
+    Codemode,
+}
 
 /// Hard upper bound for each internal protocol capture stream.
 const MAX_CAPTURE_BYTES: usize = 1024 * 1024;

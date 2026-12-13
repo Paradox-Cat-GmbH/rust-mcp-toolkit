@@ -32,15 +32,19 @@ struct Cli {
         num_args = 0..=1
     )]
     bind: Option<String>,
+    /// Result presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let server = HerdrServer::new(
+    let server = HerdrServer::new_with_mode(
         cli.write,
         cli.session,
         Duration::from_secs(cli.timeout_seconds),
+        cli.tool_mode,
     );
 
     if let Some(bind) = cli.bind {

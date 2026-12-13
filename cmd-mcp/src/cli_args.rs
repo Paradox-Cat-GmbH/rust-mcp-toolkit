@@ -66,7 +66,25 @@ pub fn add_cli_examples(value: &mut serde_json::Value, executable: &str, tool: &
         }
         args
     }
-    let mut usage = serde_json::json!({"executable":executable,"tool":tool,"help_args":["--help"],"catalog_args":["catalog"]});
+    let mut usage = if crate::output::cli_json_output() {
+        let prefix = tool.strip_suffix("_command").unwrap_or(tool);
+        let mut tools = serde_json::json!({
+            "catalog": format!("{prefix}_catalog"),
+            "get": format!("{prefix}_get"),
+        });
+        if value.get("attachment_example").is_some() {
+            tools["download_attachment"] =
+                serde_json::json!(format!("{prefix}_download_attachment"));
+        }
+        serde_json::json!({
+            "executable": executable,
+            "codemode_tools": tools,
+            "help_args": ["--help"],
+            "catalog_args": ["catalog"],
+        })
+    } else {
+        serde_json::json!({"executable":executable,"tool":tool,"help_args":["--help"],"catalog_args":["catalog"]})
+    };
     for (key, target) in [
         ("get_example", "get_args"),
         ("attachment_example", "attachment_args"),

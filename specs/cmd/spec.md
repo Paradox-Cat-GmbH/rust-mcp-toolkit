@@ -31,6 +31,7 @@ also reused by GitHub's custom HTTP transport and Herdr.
 | [CMD-014 Readable structured responses](#requirement-cmd-014-readable-structured-responses) | 2 |
 | [CMD-015 CLI-first MCP adapters](#requirement-cmd-015-cli-first-mcp-adapters) | 9 |
 | [CMD-016 Sensitive caller arguments in diagnostics](#requirement-cmd-016-sensitive-caller-arguments-in-diagnostics) | 1 |
+| [CMD-017 Dual-mode MCP tool exposure](#requirement-cmd-017-dual-mode-mcp-tool-exposure) | 3 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -96,6 +97,7 @@ current working directory when the request omits `cwd`.
 - **Tests:** [`real_rm_mcp_uses_linked_startup_worktree_when_cwd_is_omitted`](../../rm-mcp/tests/e2e.rs)
 
 ### Requirement: CMD-003 CmdResult envelope and concurrent capture
+The plain-text presentation in this requirement applies in default `--tool-mode direct`; codemode presentation is governed by CMD-017.
 Executed commands SHALL return plain MCP text with available `exit_code:`,
 `error:` on failure and abnormal `status:` metadata when applicable, followed
 by nonempty `stdout:` and `stderr:` sections separated by a blank line. Streams
@@ -377,6 +379,7 @@ diagnostics. Internal protocol and diagnostic safety bounds remain separate.
 - **Tests:** [`native_attachments_on_all_writes_and_agent_discovery`](../../github-mcp/tests/native_attachments.rs), [`reports_partial_writes_and_sanitizes_native_failures`](../../github-mcp/tests/native_attachments.rs)
 
 ### Requirement: CMD-013 Readable command responses
+This readable presentation applies in default `--tool-mode direct`; codemode is governed by CMD-017.
 Command metadata and labeled stdout/stderr SHALL be readable plain MCP text,
 with physical log newlines rather than JSON escape sequences or line arrays.
 Formatting SHALL NOT change captured stream text, including JSON-looking text,
@@ -391,6 +394,7 @@ child output is untrusted text and may itself contain header-like lines.
 - **Tests:** [`raw_multiline_response`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../cargo-mcp/tests/complete_output.rs), [`real_cargo_readable_preview`](../../cargo-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/complete_output.rs), [`missing_output_preserves_diagnostics`](../../ffmpeg-mcp/tests/complete_output.rs)
 
 ### Requirement: CMD-014 Readable structured responses
+This readable YAML contract applies in default `--tool-mode direct` and to standalone CLIs; `--tool-mode codemode` is governed by CMD-017.
 Every repository MCP server SHALL return readable text content, not a JSON
 document embedded in MCP text. Structured REST, catalog, removal, learning and specification
 results SHALL use shared YAML presentation with indented fields and lists. For
@@ -418,6 +422,7 @@ subject to the shared finite response ceiling.
 
 ### Requirement: CMD-015 CLI-first MCP adapters
 
+The single-command adapter contract applies in default `--tool-mode direct`; standalone CLIs retain their native interface. `--tool-mode codemode` is governed by CMD-017.
 Confluence, Jira, Gerrit, Zuul, Learning and Spec SHALL expose one lean args-only MCP command adapter per service invoking its fixed trusted companion CLI without a shell. Native top-level/subcommand help SHALL work offline; catalogs SHALL remain native progressive discovery, with Jira's configured runtime OpenAPI source as the explicit catalog-network exception. Native commands SHALL own domain validation. Adapters SHALL retain actual process exit status/stdout/stderr and the shared response ceiling, preserving native YAML payloads rather than JSON-encoding them. Startup executable, working directory, environment, credentials, authorization, CA/document snapshots and inherited directory capabilities SHALL not be request-overridable. Each adapter SHALL support a stable genuine Git linked worktree as its exact canonical startup directory; it SHALL not assume `.git` is a directory or retarget to a main/sibling checkout or universal path. Before each execution, the adapter SHALL verify that the process's current canonical directory still matches that pinned startup path. If its pathname has changed or become unavailable, it SHALL fail before child execution rather than reopening or retargeting the path. The diagnostic SHALL retain the `Server root pathname changed` prefix, identify that the startup directory was moved or is unavailable, and direct clients to reconnect or restart only the affected MCP server. Arguments exceeding 256 entries/64 KiB, containing NUL or malformed schema fields SHALL fail before execution. Native output under MCP SHALL reserve 1 KiB for the total command envelope; standalone output retains the 64 MiB ceiling.
 
 Writer cancellation, caller-future drop and process deadline SHALL request cooperative cleanup before a bounded five-second forced-termination fallback. Async writers SHALL unwind owned cleanup; synchronous writers SHALL check cancellation between bounded writes/publication. Forced termination, crashes or uninterruptible filesystem operations MAY leave residual state and SHALL be reported without claiming successful cleanup. Existing external CLI wrappers SHALL retain their original execution contract.
@@ -500,3 +505,29 @@ runner's ordinary stdout contract.
 - **THEN** captured server stderr contains timing metadata but not the request markers, and the native build stdout remains unchanged in the MCP result
 - **Implementation:** [`CallTimer::new_with_args`](../../cmd-mcp/src/lib.rs)
 - **Tests:** [`real_cargo_mcp_does_not_log_caller_arguments`](../../cargo-mcp/tests/e2e_safety.rs)
+
+### Requirement: CMD-017 Dual-mode MCP tool exposure
+
+All 17 MCP servers SHALL accept the standardized startup flag `--tool-mode <direct|codemode>`, defaulting to `direct`. Startup MUST reject invalid values and `--help` SHALL document the flag. Mode SHALL be fixed at startup: no model-callable mode switch or client auto-detection SHALL be exposed.
+
+The external native-tool wrappers `git-mcp`, `github-mcp`, `cargo-mcp`, `gradlew-mcp`, `android-mcp`, `ffmpeg-mcp`, `herdr-mcp`, `opencode-mcp` and `blender-mcp` SHALL preserve their existing command tool or tools and their schemas in both modes. In codemode they SHALL return bounded JSON `CmdResult` values, and `pr_merge_watch` SHALL return bounded watch JSON.
+
+The repository-owned domain servers `rm-mcp`, `spec-mcp`, `learning-mcp`, `confluence-rest-mcp`, `gerrit-rest-mcp`, `zuul-rest-mcp`, `sonarqube-rest-mcp` and `jira-rest-mcp` SHALL expose only typed semantic operations in codemode, preserving `jira_jql_watch` in both modes and omitting write-gated `jira_assign_self` when started without `--write`. They MUST reject calls to tools outside the selected mode and return bounded JSON directly from native domain values without parsing YAML. Validation and authorization boundaries MUST be identical in both modes.
+
+#### Scenario: (CMD-017-a) Startup tool mode selection and validation
+- **WHEN** a client starts any server with default, explicit valid or invalid tool modes, or requests startup help
+- **THEN** direct is the default, valid modes are fixed for the server lifetime, invalid modes fail before serving, and help documents the selection without a model-callable switch or client auto-detection
+- **Implementation:** [Shared mode](../../cmd-mcp/src/lib.rs), [CLI adapter](../../cmd-mcp/src/cli_wrapper.rs), [Cargo startup](../../cargo-mcp/src/main.rs), [Jira startup](../../jira-rest-mcp/src/startup.rs)
+- **Tests:** [`tool_mode_stdio`](../../git-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_modes`](../../confluence-rest-mcp/tests/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)
+
+#### Scenario: (CMD-017-b) Native-tool wrappers preserve command interfaces and emit JSON in codemode
+- **WHEN** a client discovers and invokes an external native-tool wrapper or the GitHub merge watch in either mode
+- **THEN** existing tools and schemas remain unchanged, and codemode returns bounded JSON command results or watch JSON without changing execution boundaries
+- **Implementation:** [Response serialization](../../cmd-mcp/src/output.rs), [Git handler](../../git-mcp/src/git_command/handler.rs), [GitHub handler](../../github-mcp/src/github/handler.rs), [Herdr server](../../herdr-mcp/src/server.rs)
+- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`tool_mode_stdio`](../../git-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (CMD-017-c) Repository-owned domain servers expose typed JSON operations and enforce identical authorization in codemode
+- **WHEN** a client discovers and invokes domain tools in either mode, including out-of-mode tools and Jira self-assignment without startup write authorization
+- **THEN** codemode exposes typed semantic operations with directly serialized bounded JSON, retains Jira watch, omits unauthorized assignment, rejects out-of-mode calls and enforces the same validation and authorization as direct mode
+- **Implementation:** [CLI adapter](../../cmd-mcp/src/cli_wrapper.rs), [Removal server](../../rm-mcp/src/rm/server.rs), [Specification server](../../spec-mcp/src/main.rs), [Learning server](../../learning-mcp/src/server.rs), [Jira server](../../jira-rest-mcp/src/lib.rs), [Confluence server](../../confluence-rest-mcp/src/lib.rs)
+- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_modes`](../../confluence-rest-mcp/tests/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)

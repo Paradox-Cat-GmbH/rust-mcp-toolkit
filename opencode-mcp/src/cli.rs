@@ -17,9 +17,16 @@ struct Options {
         value_parser = cmd_mcp::parse_timeout_seconds
     )]
     timeout_seconds: u64,
+    /// Result presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 pub async fn run_mcp() -> anyhow::Result<()> {
     let options = Options::parse();
-    mcp::serve(Duration::from_secs(options.timeout_seconds)).await
+    mcp::serve(
+        Duration::from_secs(options.timeout_seconds),
+        options.tool_mode,
+    )
+    .await
 }

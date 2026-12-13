@@ -53,11 +53,26 @@ pub struct HerdrServer {
     write_enabled: bool,
     session: Option<String>,
     timeout: Duration,
+    tool_mode: cmd_mcp::ToolMode,
     tool: Tool,
+}
+
+enum CreateError {
+    Native(cmd_mcp::CmdResult),
+    Validation(String),
 }
 
 impl HerdrServer {
     pub fn new(write_enabled: bool, session: Option<String>, timeout: Duration) -> Self {
+        Self::new_with_mode(write_enabled, session, timeout, cmd_mcp::ToolMode::Direct)
+    }
+
+    pub fn new_with_mode(
+        write_enabled: bool,
+        session: Option<String>,
+        timeout: Duration,
+        tool_mode: cmd_mcp::ToolMode,
+    ) -> Self {
         let tool = serde_json::from_value(json!({
             "name": "herdr_command",
             "description": TOOL_DESCRIPTION,
@@ -79,31 +94,59 @@ impl HerdrServer {
             write_enabled,
             session,
             timeout,
+            tool_mode,
             tool,
         }
     }
 
     async fn call(&self, args: Vec<String>) -> CallToolResult {
         if let Err(error) = validate_arguments(&args) {
-            return tool_error(error);
+            return self.error(error);
         }
         let output = match prepare_request(&args, self.write_enabled) {
-            Ok(Request::Help(help)) => return tool_success(help),
+            Ok(Request::Help(help)) => return tool_success(self.help(help)),
             Ok(Request::Execute(args)) => self.run_native(&args).await,
             Ok(Request::CreateDefaultWorktree(args)) => {
                 match self.create_default_worktree(args).await {
                     Ok(output) => output,
-                    Err(error) => return tool_error(error),
+                    Err(CreateError::Native(output)) => return self.result(output, true),
+                    Err(CreateError::Validation(error)) => return self.error(error),
                 }
             }
-            Err(error) => return tool_error(error),
+            Err(error) => return self.error(error),
         };
         let failed = !output.is_success();
-        let text = cmd_mcp::serialize_execution(output);
+        self.result(output, failed)
+    }
+
+    fn result(&self, output: cmd_mcp::CmdResult, failed: bool) -> CallToolResult {
+        let text = cmd_mcp::serialize_execution_for_mode(output, self.tool_mode);
         if failed {
             tool_error(text)
         } else {
             tool_success(text)
+        }
+    }
+
+    fn error(&self, error: String) -> CallToolResult {
+        if self.tool_mode == cmd_mcp::ToolMode::Direct {
+            tool_error(error)
+        } else {
+            self.result(cmd_mcp::CmdResult::err(error), true)
+        }
+    }
+
+    fn help(&self, help: String) -> String {
+        if self.tool_mode == cmd_mcp::ToolMode::Direct {
+            help
+        } else {
+            cmd_mcp::serialize_execution_for_mode(
+                cmd_mcp::CmdResult {
+                    output: vec![help],
+                    ..Default::default()
+                },
+                self.tool_mode,
+            )
         }
     }
 
@@ -124,18 +167,19 @@ impl HerdrServer {
     async fn create_default_worktree(
         &self,
         create: CreateArgs,
-    ) -> Result<cmd_mcp::CmdResult, String> {
+    ) -> Result<cmd_mcp::CmdResult, CreateError> {
         let query = worktree_list_args(&create.context);
         let output = self.run_native(&query).await;
         if !output.is_success() || output.exit_code != Some(0) {
-            return Err(cmd_mcp::serialize_execution(output));
+            return Err(CreateError::Native(output));
         }
 
         let branch = create
             .branch
             .as_deref()
             .expect("default worktree destinations require a validated branch");
-        let (repo_root, path) = default_worktree_destination(&output.output.concat(), branch)?;
+        let (repo_root, path) = default_worktree_destination(&output.output.concat(), branch)
+            .map_err(CreateError::Validation)?;
         let args = default_worktree_create_args(&create, &repo_root, &path);
         Ok(self.run_native(&args).await)
     }
