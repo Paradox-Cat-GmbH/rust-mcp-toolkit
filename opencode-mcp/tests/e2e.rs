@@ -169,11 +169,11 @@ async fn list_tools(client: &Client) -> Value {
     response_value(result)
 }
 
-async fn call_arguments(client: &Client, arguments: Value) -> Value {
+async fn call_tool(client: &Client, name: &str, arguments: Value) -> Value {
     let result = tokio::time::timeout(
         MCP_REQUEST_TIMEOUT,
         client.peer().call_tool(
-            CallToolRequestParams::new("opencode_command").with_arguments(
+            CallToolRequestParams::new(name.to_owned()).with_arguments(
                 arguments
                     .as_object()
                     .expect("MCP tool arguments are an object")
@@ -184,6 +184,10 @@ async fn call_arguments(client: &Client, arguments: Value) -> Value {
     .await
     .expect("MCP request response timeout");
     response_value(result)
+}
+
+async fn call_arguments(client: &Client, arguments: Value) -> Value {
+    call_tool(client, "opencode_command", arguments).await
 }
 
 async fn call_command(client: &Client, args: &[&str], cwd: Option<&Path>) -> Value {
@@ -228,10 +232,10 @@ fn assert_tool_error(response: &Value, message: &str) -> String {
 // Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
 // Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
 // Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
-// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
-// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
-// Proves: OpenCode startup modes retain the tool interface and present results appropriately.
-// Flow: launch each mode with a fixture, inspect tools and compare successful and rejected calls.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
+// Proves: OpenCode direct mode preserves opencode_command while codemode exposes typed read-only session tools and JSON CmdResult responses.
+// Flow: launch each mode with a fixture, inspect tools, compare direct and codemode calls, and reject out-of-mode tools.
 #[tokio::test]
 async fn tool_mode_startup_and_result_presentation() {
     let harness = Harness::new(true);
@@ -254,35 +258,109 @@ async fn tool_mode_startup_and_result_presentation() {
         command.args(flags);
         let mut client = serve_stdio(command).await;
         let tools = list_tools(&client).await["result"]["tools"].clone();
-        assert_eq!(tools.as_array().unwrap().len(), 1);
-        assert_eq!(tools[0]["name"], "opencode_command");
-        if let Some(expected) = &baseline {
-            assert_eq!(&tools, expected);
-        } else {
-            baseline = Some(tools);
-        }
-        let success = call_command(&client, &["session", "list"], None).await;
-        let error = call_command(&client, &["run"], None).await;
-        let help = call_command(&client, &["--help"], None).await;
-        assert!(!is_tool_error(&success));
-        assert!(is_tool_error(&error));
-        let success = tool_text(&success);
-        let error = tool_text(&error);
-        let help = tool_text(&help);
         if mode == "codemode" {
-            let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
-            assert_eq!(success.exit_code, Some(0));
-            assert_eq!(success.output.concat(), "fake native stdout\n");
-            let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
-            assert!(
-                error
-                    .error
-                    .unwrap()
-                    .contains("Unsupported OpenCode command")
+            let names: Vec<_> = tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["opencode_session_list", "opencode_session_export"]);
+            assert_eq!(
+                tools[0]["inputSchema"]["properties"]["format"]["enum"],
+                json!(["json"])
             );
-            let help: cmd_mcp::CmdResult = serde_json::from_str(&help).unwrap();
-            assert!(help.output.concat().contains("session list"));
+            assert_eq!(
+                tools[0]["inputSchema"]["properties"]["max_count"]["type"],
+                json!("integer")
+            );
+            assert_eq!(tools[1]["inputSchema"]["required"], json!(["id"]));
+            assert_eq!(
+                tools[1]["inputSchema"]["properties"]["sanitize"]["type"],
+                json!("boolean")
+            );
+
+            // Out-of-mode opencode_command is unknown in codemode.
+            let unknown = call_tool(
+                &client,
+                "opencode_command",
+                json!({"args": ["session", "list"]}),
+            )
+            .await;
+            assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+
+            let custom_cwd = harness.working_directory().canonicalize().unwrap();
+            let calls_before = harness.native_calls().len();
+            let listed = call_tool(
+                &client,
+                "opencode_session_list",
+                json!({
+                    "format": "json",
+                    "max_count": 5,
+                    "cwd": custom_cwd.to_string_lossy()
+                }),
+            )
+            .await;
+            assert!(!is_tool_error(&listed), "{listed}");
+            let listed_res: cmd_mcp::CmdResult = serde_json::from_str(&tool_text(&listed)).unwrap();
+            assert_eq!(listed_res.exit_code, Some(0));
+            assert_eq!(listed_res.output.concat(), "fake native stdout\n");
+
+            let exported = call_tool(
+                &client,
+                "opencode_session_export",
+                json!({
+                    "id": "sess-1",
+                    "sanitize": true,
+                    "cwd": custom_cwd.to_string_lossy()
+                }),
+            )
+            .await;
+            assert!(!is_tool_error(&exported), "{exported}");
+            let exported_res: cmd_mcp::CmdResult =
+                serde_json::from_str(&tool_text(&exported)).unwrap();
+            assert_eq!(exported_res.exit_code, Some(0));
+
+            // Option-like IDs including "--help" must be rejected, never treated as offline help.
+            for bad_id in ["--bad", "--help"] {
+                let bad =
+                    call_tool(&client, "opencode_session_export", json!({"id": bad_id})).await;
+                assert!(is_tool_error(&bad), "{bad_id}: {bad}");
+                let bad_res: cmd_mcp::CmdResult = serde_json::from_str(&tool_text(&bad)).unwrap();
+                assert!(bad_res.error.is_some(), "{bad_id}: {bad_res:?}");
+            }
+
+            let new_calls = &harness.native_calls()[calls_before..];
+            assert_native_calls(
+                new_calls,
+                &[
+                    &["session", "list", "--format", "json", "--max-count", "5"],
+                    &["session", "export", "sess-1", "--sanitize"],
+                ],
+            );
+            assert_eq!(new_calls[0].cwd, custom_cwd.to_string_lossy());
+            assert_eq!(new_calls[0].pwd, custom_cwd.to_string_lossy());
+            assert_eq!(new_calls[1].cwd, custom_cwd.to_string_lossy());
+            assert_eq!(new_calls[1].pwd, custom_cwd.to_string_lossy());
         } else {
+            assert_eq!(tools.as_array().unwrap().len(), 1);
+            assert_eq!(tools[0]["name"], "opencode_command");
+            if let Some(expected) = &baseline {
+                assert_eq!(&tools, expected);
+            } else {
+                baseline = Some(tools);
+            }
+            let unknown = call_tool(&client, "opencode_session_list", json!({})).await;
+            assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+
+            let success = call_command(&client, &["session", "list"], None).await;
+            let error = call_command(&client, &["run"], None).await;
+            let help = call_command(&client, &["--help"], None).await;
+            assert!(!is_tool_error(&success));
+            assert!(is_tool_error(&error));
+            let success = tool_text(&success);
+            let error = tool_text(&error);
+            let help = tool_text(&help);
             assert_eq!(success, "exit_code: 0\n\nstdout:\nfake native stdout\n");
             assert!(error.contains("Unsupported OpenCode command"));
             assert!(help.contains("session list"));
@@ -409,7 +487,7 @@ fn command_stdout(text: &str) -> &str {
 
 // Requirement: (DISPATCH-001) | specs/opencode-mcp/spec.md#requirement-dispatch-001-controller-driven-mcp-boundary
 // MCP starts without launching native work and exposes one fixed command tool.
-// Scenario: (DISPATCH-001-c) | specs/opencode-mcp/spec.md#scenario-mcp-publishes-one-native-command-tool
+// Scenario: (DISPATCH-001-c) | specs/opencode-mcp/spec.md#scenario-mcp-publishes-one-native-command-tool-in-direct-mode
 // Tool listing exposes only the args/cwd schema and the actual native command grammar.
 // Scenario: (DISPATCH-001-d) | specs/opencode-mcp/spec.md#scenario-tool-guidance-delegates-worktree-and-worker-launch-to-herdr
 // Tool and offline help guide callers to Herdr worktree/worker commands, returned-directory cwd, safe launcher forms, PATH trust, and agent syntax.

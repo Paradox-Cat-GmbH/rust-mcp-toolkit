@@ -14,12 +14,12 @@ Existing users need no configuration changes: the default is `direct`.
   schemas and progressive offline `--help`/catalog discovery, with YAML or
   human-readable responses. Pair it with OpenCode `"codemode": false`.
 - **Code Mode** (`--tool-mode codemode`) returns JSON directly from native
-  data. Repository-owned domain servers (`rm-mcp`, `spec-mcp`, `learning-mcp`
-  and the REST servers) expose typed semantic operations; external native-tool
-  wrappers (`git-mcp`, `github-mcp`, `cargo-mcp`, `gradlew-mcp`, `android-mcp`,
-  `ffmpeg-mcp`, `herdr-mcp`, `opencode-mcp` and `blender-mcp`) retain their
-  existing command tool or tools. Pair it with OpenCode `"codemode": true`,
-  which requires `execute` permission.
+  data. Repository-owned domain servers (`rm-mcp`, `spec-mcp`, `learning-mcp`,
+  `herdr-mcp`, `opencode-mcp` and the REST servers) expose typed semantic
+  operations; external native-tool wrappers (`git-mcp`, `github-mcp`,
+  `cargo-mcp`, `gradlew-mcp`, `android-mcp`, `ffmpeg-mcp` and `blender-mcp`)
+  retain their existing command tool or tools. Pair it with OpenCode
+  `"codemode": true`, which requires `execute` permission.
 
 Both modes retain the same validation and authorization boundaries. See the
 [OpenCode MCP server documentation](https://opencode.ai/docs/mcp-servers/).
@@ -346,15 +346,17 @@ for a catalog-only server (and requires OpenCode `execute` permission):
       "opencode-mcp": {
         "type": "local",
         // Optional: --timeout-seconds SECONDS. This server has no --bind option.
-        "command": ["opencode-mcp"],
-        "codemode": false
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["opencode-mcp", "--tool-mode", "codemode"],
+        "codemode": true
       },
       "herdr-mcp": {
         "type": "local",
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT,
         // --write (off by default), and --session NAME.
-        "command": ["herdr-mcp"],
-        "codemode": false
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["herdr-mcp", "--tool-mode", "codemode"],
+        "codemode": true
       }
     }
   }

@@ -18,13 +18,15 @@ opencode-mcp --help
 | Argument | Default | Purpose / restrictions |
 | --- | --- | --- |
 | `-h, --help` | — | Print server usage and exit. |
-| `--timeout-seconds SECONDS` | `300` seconds | Only configurable startup option; maximum native-command wall time is `1` through `1800` seconds. No HTTP transport or `--write` mode is available. |
+| `--timeout-seconds SECONDS` | `300` seconds | Maximum native-command wall time is `1` through `1800` seconds. No HTTP transport or `--write` mode is available. |
+| `--tool-mode <direct\|codemode>` | `direct` | `direct` exposes `opencode_command`; `codemode` exposes typed `opencode_session_list` and `opencode_session_export` tools returning bounded JSON `CmdResult`. |
 
-Register `opencode-mcp` as a local stdio server in OpenCode V2 (adapt the schema
-for other harnesses). The MCP server process must resolve native `opencode` on
-its host `PATH` for the supported native commands; wrapper help does not require
-an external call. `opencode-mcp` is the server executable, with no separate
-companion CLI to install; the native process environment and OpenCode
+Register `opencode-mcp` as a local stdio server in OpenCode V2 (Code Mode shown;
+for direct mode, omit `--tool-mode codemode` and set `"codemode": false`; adapt
+the schema for other harnesses). The MCP server process must resolve native
+`opencode` on its host `PATH` for the supported native commands; wrapper help
+does not require an external call. `opencode-mcp` is the server executable, with
+no separate companion CLI to install; the native process environment and OpenCode
 service/config context are inherited.
 
 ```json
@@ -34,8 +36,8 @@ service/config context are inherited.
     "servers": {
       "opencode": {
         "type": "local",
-        "command": ["opencode-mcp"],
-        "codemode": false
+        "command": ["opencode-mcp", "--tool-mode", "codemode"],
+        "codemode": true
       }
     }
   }
@@ -46,7 +48,8 @@ service/config context are inherited.
 
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
-| MCP | `opencode_command` (`args: string[]`, optional `cwd`) | The only tool. Start with `args=["--help"]`; wrapper and nested help are offline. Rejects unknown fields and unsupported commands/options before launch; `cwd` is canonicalized locally and set as child cwd and `PWD` (omitted means server cwd). Uses literal native arguments without a shell and the shared [bounded output contract](../cmd-mcp/README.md#complete-tool-output); failed, timed-out, or incomplete commands are not retried. No worker control, events, or other command family is exposed. |
+| MCP direct | `opencode_command` (`args: string[]`, optional `cwd`) | The only tool in direct mode. Start with `args=["--help"]`; wrapper and nested help are offline. Rejects unknown fields and unsupported commands/options before launch; `cwd` is canonicalized locally and set as child cwd and `PWD` (omitted means server cwd). Uses literal native arguments without a shell and the shared [bounded output contract](../cmd-mcp/README.md#complete-tool-output); failed, timed-out, or incomplete commands are not retried. No worker control, events, or other command family is exposed. |
+| MCP codemode | `opencode_session_list`, `opencode_session_export` | Typed read-only session tools returning bounded JSON `CmdResult`; `opencode_command` is rejected as an unknown tool in codemode. |
 | Native OpenCode CLI | `session list [--format json] [--max-count POSITIVE_INTEGER]` | Read-only; only separate full-flag/value forms are accepted, with `--format` fixed to `json` and positive `--max-count`. No filtering or cursors. |
 | Native OpenCode CLI | `session export ID [--sanitize]` | Read-only full native export for one nonempty, non-option session ID; optional `--sanitize` may appear once and is not a tail or summary mode. |
 

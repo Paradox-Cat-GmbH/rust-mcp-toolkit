@@ -54,7 +54,7 @@ pub struct HerdrServer {
     session: Option<String>,
     timeout: Duration,
     tool_mode: cmd_mcp::ToolMode,
-    tool: Tool,
+    tools: Vec<Tool>,
 }
 
 enum CreateError {
@@ -73,38 +73,48 @@ impl HerdrServer {
         timeout: Duration,
         tool_mode: cmd_mcp::ToolMode,
     ) -> Self {
-        let tool = serde_json::from_value(json!({
-            "name": "herdr_command",
-            "description": TOOL_DESCRIPTION,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "args": {
-                        "type": "array",
-                        "description": ARGS_DESCRIPTION,
-                        "items": {"type": "string"}
+        let tools = match tool_mode {
+            cmd_mcp::ToolMode::Direct => vec![
+                serde_json::from_value(json!({
+                    "name": "herdr_command",
+                    "description": TOOL_DESCRIPTION,
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "args": {
+                                "type": "array",
+                                "description": ARGS_DESCRIPTION,
+                                "items": {"type": "string"}
+                            }
+                        },
+                        "required": ["args"],
+                        "additionalProperties": false
                     }
-                },
-                "required": ["args"],
-                "additionalProperties": false
-            }
-        }))
-        .expect("static Herdr MCP tool schema is valid");
+                }))
+                .expect("static Herdr MCP tool schema is valid"),
+            ],
+            cmd_mcp::ToolMode::Codemode => crate::codemode::tool_definitions(write_enabled),
+        };
         Self {
             write_enabled,
             session,
             timeout,
             tool_mode,
-            tool,
+            tools,
         }
     }
 
-    async fn call(&self, args: Vec<String>) -> CallToolResult {
+    async fn call(&self, args: Vec<String>, allow_help: bool) -> CallToolResult {
         if let Err(error) = validate_arguments(&args) {
             return self.error(error);
         }
         let output = match prepare_request(&args, self.write_enabled) {
-            Ok(Request::Help(help)) => return tool_success(self.help(help)),
+            Ok(Request::Help(help)) if allow_help => return tool_success(self.help(help)),
+            Ok(Request::Help(_)) => {
+                return self.error(
+                    "Invalid argument: help flags are not allowed as typed parameter values".into(),
+                );
+            }
             Ok(Request::Execute(args)) => self.run_native(&args).await,
             Ok(Request::CreateDefaultWorktree(args)) => {
                 match self.create_default_worktree(args).await {
@@ -195,7 +205,10 @@ impl ServerHandler for HerdrServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        (self.tool.name.as_ref() == name).then(|| self.tool.clone())
+        self.tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == name)
+            .cloned()
     }
 
     async fn list_tools(
@@ -203,7 +216,7 @@ impl ServerHandler for HerdrServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![self.tool.clone()]))
+        Ok(ListToolsResult::with_all_items(self.tools.clone()))
     }
 
     async fn call_tool(
@@ -212,16 +225,20 @@ impl ServerHandler for HerdrServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
-        if name != "herdr_command" {
+        if !self.tools.iter().any(|tool| tool.name.as_ref() == name) {
             return Err(ErrorData::new(
                 ErrorCode(-32601),
                 format!("Unknown Herdr tool {name}"),
                 None,
             ));
         }
-        let args = parse_tool_arguments(request.arguments.unwrap_or_default())
-            .map_err(|error| ErrorData::invalid_params(error, None))?;
-        Ok(self.call(args).await.into())
+        let arguments = request.arguments.unwrap_or_default();
+        let (args, allow_help) = match self.tool_mode {
+            cmd_mcp::ToolMode::Direct => (parse_tool_arguments(arguments), true),
+            cmd_mcp::ToolMode::Codemode => (crate::codemode::to_argv(&name, arguments), false),
+        };
+        let args = args.map_err(|error| ErrorData::invalid_params(error, None))?;
+        Ok(self.call(args, allow_help).await.into())
     }
 }
 

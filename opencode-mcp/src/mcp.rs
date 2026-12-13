@@ -26,17 +26,23 @@ pub(super) async fn serve(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> an
 
 struct McpServer {
     commands: OpenCodeCommands,
-    tool: Tool,
+    tools: Vec<Tool>,
     tool_mode: cmd_mcp::ToolMode,
 }
 
 impl McpServer {
     fn new(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> anyhow::Result<Self> {
-        let tool = serde_json::from_value(OpenCodeCommands::tool_definition())
-            .context("Invalid OpenCode command MCP tool schema")?;
+        let raw_tools = match tool_mode {
+            cmd_mcp::ToolMode::Direct => vec![OpenCodeCommands::tool_definition()],
+            cmd_mcp::ToolMode::Codemode => OpenCodeCommands::codemode_tool_definitions(),
+        };
+        let tools = raw_tools
+            .into_iter()
+            .map(|value| serde_json::from_value(value).context("Invalid OpenCode MCP tool schema"))
+            .collect::<anyhow::Result<Vec<Tool>>>()?;
         Ok(Self {
             commands: OpenCodeCommands::new(timeout),
-            tool,
+            tools,
             tool_mode,
         })
     }
@@ -53,7 +59,10 @@ impl ServerHandler for McpServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        (self.tool.name.as_ref() == name).then(|| self.tool.clone())
+        self.tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == name)
+            .cloned()
     }
 
     async fn list_tools(
@@ -61,7 +70,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![self.tool.clone()]))
+        Ok(ListToolsResult::with_all_items(self.tools.clone()))
     }
 
     async fn call_tool(
@@ -70,7 +79,7 @@ impl ServerHandler for McpServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
-        if name != "opencode_command" {
+        if !self.tools.iter().any(|tool| tool.name.as_ref() == name) {
             return Err(ErrorData::new(
                 ErrorCode(-32601),
                 format!("Unknown OpenCode tool {name}"),
@@ -90,7 +99,11 @@ impl ServerHandler for McpServer {
             ));
         }
 
-        let result = match self.commands.call(arguments).await {
+        let response = match self.tool_mode {
+            cmd_mcp::ToolMode::Direct => self.commands.call(arguments).await,
+            cmd_mcp::ToolMode::Codemode => self.commands.call_codemode(&name, arguments).await,
+        };
+        let result = match response {
             Ok(CommandResponse::Help(help)) => {
                 tool_success(if self.tool_mode == cmd_mcp::ToolMode::Direct {
                     help.to_owned()
