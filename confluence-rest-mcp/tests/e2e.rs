@@ -101,7 +101,42 @@ async fn tool_modes() {
                 .is_err()
         );
     }
-    let data = code_call(&client, "confluence_content", json!({"title":"-a=b"})).await;
+    let content_tool = tools
+        .tools
+        .iter()
+        .find(|t| t.name == "confluence_content")
+        .unwrap();
+    let content_schema = serde_json::to_value(&content_tool.input_schema).unwrap();
+    assert_eq!(
+        content_schema["properties"]["limit"]["type"],
+        json!("integer")
+    );
+    assert_eq!(content_schema["properties"]["limit"]["minimum"], json!(1));
+    assert_eq!(content_schema["properties"]["limit"]["maximum"], json!(200));
+    assert_eq!(
+        content_schema["properties"]["start"]["type"],
+        json!("integer")
+    );
+    assert!(content_schema["properties"]["expand"]["description"].is_string());
+    let by_id_tool = tools
+        .tools
+        .iter()
+        .find(|t| t.name == "confluence_content_by_id")
+        .unwrap();
+    let by_id_schema = serde_json::to_value(&by_id_tool.input_schema).unwrap();
+    assert_eq!(by_id_schema["properties"]["id"]["type"], json!("integer"));
+    assert_eq!(by_id_schema["properties"]["id"]["minimum"], json!(1));
+    assert_eq!(
+        by_id_schema["properties"]["version"]["type"],
+        json!("integer")
+    );
+
+    let data = code_call(
+        &client,
+        "confluence_content",
+        json!({"title":"-a=b", "limit": 5, "start": 0}),
+    )
+    .await;
     assert!(data["data"].is_object());
     let request = f.requests.lock().unwrap()[0].clone();
     let url = reqwest::Url::parse(&format!(
@@ -112,6 +147,14 @@ async fn tool_modes() {
     assert_eq!(
         url.query_pairs().find(|(k, _)| k == "title").unwrap().1,
         "-a=b"
+    );
+    assert_eq!(
+        url.query_pairs().find(|(k, _)| k == "limit").unwrap().1,
+        "5"
+    );
+    assert_eq!(
+        url.query_pairs().find(|(k, _)| k == "start").unwrap().1,
+        "0"
     );
     let failure = code_call(&client, "confluence_content_by_id", json!({"id":"invalid"})).await;
     assert!(failure["error"].is_string());

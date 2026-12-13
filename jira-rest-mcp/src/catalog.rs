@@ -15,17 +15,17 @@ const MAX_PARAMETER_NAME_BYTES: usize = 256;
 const MAX_VERSION_BYTES: usize = 128;
 const MAX_EXPANDED_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
-struct Catalog {
-    document: Value,
+pub(crate) struct Catalog {
+    pub(crate) document: Value,
     version: String,
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
     routes: crate::policy::Routes,
     guidance: Value,
 }
 
-struct Entry {
-    source_path: String,
-    path: String,
+pub(crate) struct Entry {
+    pub(crate) source_path: String,
+    pub(crate) path: String,
     category: String,
     summary: String,
 }
@@ -88,82 +88,8 @@ pub(crate) fn authorize_get(path: &str, query: &BTreeMap<String, String>) -> Res
     crate::policy::authorize_get(&catalog.routes, path, query)
 }
 
-pub(crate) fn rest_tools(bytes: &[u8]) -> anyhow::Result<cmd_mcp::RestToolRegistry> {
-    let catalog = Catalog::from_bytes(bytes).map_err(anyhow::Error::msg)?;
-    let mut specs = Vec::new();
-    for entry in &catalog.entries {
-        if !crate::policy::safe_template(&entry.path)
-            || !crate::policy::endpoint_status(&entry.path).0
-        {
-            continue;
-        }
-        let item = &catalog.document["paths"][&entry.source_path];
-        let operation = &item["get"];
-        let parameters =
-            merged_parameters(&catalog.document, item, operation).map_err(anyhow::Error::msg)?;
-        let make_param = |parameter: &Value| cmd_mcp::RestEndpointParam {
-            name: parameter["name"].as_str().unwrap_or_default().to_owned(),
-            description: parameter["description"]
-                .as_str()
-                .map(|s| s.chars().take(512).collect()),
-            required: parameter["required"].as_bool().unwrap_or(false),
-            schema: parameter["schema"].as_object().cloned(),
-        };
-        let mut path_params = Vec::new();
-        for name in cmd_mcp::extract_path_params(&entry.path) {
-            path_params.push(
-                parameters
-                    .iter()
-                    .find(|p| p["in"] == "path" && p["name"] == name)
-                    .map(|p| make_param(p))
-                    .unwrap_or(cmd_mcp::RestEndpointParam {
-                        name,
-                        description: None,
-                        required: true,
-                        schema: None,
-                    }),
-            );
-        }
-        let query_params = parameters
-            .iter()
-            .filter(|p| p["in"] == "query")
-            .map(|p| make_param(p))
-            .collect();
-        let description = operation["summary"]
-            .as_str()
-            .or_else(|| operation["description"].as_str())
-            .unwrap_or("Read a Jira REST endpoint")
-            .chars()
-            .take(512)
-            .collect();
-        let mut spec = cmd_mcp::RestEndpointToolSpec {
-            path_template: entry.path.clone(),
-            operation_id: operation["operationId"].as_str().map(str::to_owned),
-            description,
-            path_params,
-            query_params,
-            strip_prefixes: &["/rest/api/2/", "/rest/api/3/", "/rest/agile/1.0/", "/rest/"],
-        };
-        let generated = cmd_mcp::RestToolRegistry::build("jira", vec![spec.clone()]);
-        let name = &generated.list_tools()[0].name;
-        if matches!(
-            name.as_ref(),
-            "jira_command"
-                | "jira_catalog"
-                | "jira_get"
-                | "jira_jql_watch"
-                | "jira_download_attachment"
-                | "jira_assign_self"
-        ) {
-            spec.operation_id = Some(format!("read_{}", name));
-        }
-        specs.push(spec);
-    }
-    Ok(cmd_mcp::RestToolRegistry::build("jira", specs))
-}
-
 impl Catalog {
-    fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > crate::openapi::DOCUMENT_LIMIT {
             return Err("OpenAPI document exceeds the 8 MiB limit");
         }
@@ -315,7 +241,7 @@ fn resolve_parameter<'a>(
     Ok(target)
 }
 
-fn merged_parameters<'a>(
+pub(crate) fn merged_parameters<'a>(
     document: &'a Value,
     path_item: &'a Value,
     operation: &'a Value,

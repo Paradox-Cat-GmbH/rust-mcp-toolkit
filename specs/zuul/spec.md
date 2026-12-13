@@ -100,7 +100,7 @@ The server SHALL support default MCP stdio and optional loopback-only unauthenti
 
 ### Requirement: ZUUL-005 CLI frontends
 
-The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with path and query parameters, not `zuul_command`, `zuul_catalog` or `zuul_get`; their JSON results and authorization follow CMD-017.
+The package SHALL ship `zuul-cli` beside `zuul-rest-mcp`, exposing offline top-level/command help, progressive catalog and allowlisted GET commands. In direct mode MCP SHALL expose one lean `zuul_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration. In codemode MCP SHALL expose dynamically generated per-endpoint GET tools with typed path and query parameter schemas (bounded integers for `limit`, `skip`, `idx_min`, and `idx_max`, booleans for `complete`, `final`, `held`, and `voting`, and concise parameter descriptions), not `zuul_command`, `zuul_catalog` or `zuul_get`; their JSON results and authorization follow CMD-017.
 
 #### Scenario: (ZUUL-005-a) CLI and MCP command interfaces
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials

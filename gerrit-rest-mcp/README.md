@@ -25,8 +25,9 @@ automatically prepended to approved paths. SSH keys and browser SSO sessions are
 not used; deployment authentication support must be checked separately. Redirects
 and proxies (including environment proxies) are disabled.
 
-OpenCode V2 local-server configuration (adapt the
-schema for other harnesses):
+OpenCode V2 local-server configuration (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` and set `"codemode": false`; adapt the schema for other
+harnesses):
 
 ```json
 {
@@ -37,10 +38,12 @@ schema for other harnesses):
         "type": "local",
         "command": [
           "/absolute/path/to/gerrit-rest-mcp",
+          "--tool-mode",
+          "codemode",
           "--gerrit-site",
           "https://gerrit.example.com"
         ],
-        "codemode": false
+        "codemode": true
       }
     }
   }
@@ -91,7 +94,7 @@ none qualifies. A `PATH` match takes precedence, so use trusted server `PATH`
 entries. For MCP CLI help, call `{"args":["--help"]}`. Native CLI stdout is complete YAML; direct mode reports the real
 exit status/stdout/stderr. With `--tool-mode codemode`, curated GET endpoints
 become individual tools returning bounded JSON; for example, call
-`gerrit_changes` with `{"q":"status:open","n":"25","S":"0"}`. Codemode
+`gerrit_changes` with `{"q":"status:open"}` (or explicit `{"q":"status:open","n":25,"S":0}`). Codemode
 omits `gerrit_command` and the old `gerrit_catalog`/`gerrit_get` tools; both
 modes enforce the same route and parameter policy. Reconnect and migrate callers.
 See the
@@ -144,7 +147,7 @@ edits, patch/content downloads or write actions are exposed.
   empty/dot/traversal/control/percent/backslash/query/fragment components. Reserved
   administrative/action components are also rejected, even within otherwise valid
   names. `/COMMIT_MSG` and `/MERGE_LIST` are explicit file-ID exceptions.
-- Changes/projects/branches lists require `n` 1–200 and `S` 0–4294967295 as wrapper
+- Changes/projects/branches lists default to `n=25` and `S=0` and enforce `n` 1–200 and `S` 0–4294967295 as wrapper
   bounds, not asserted upstream limits. Change search additionally requires `q`.
   Narrow scope before using expensive text searches. One call fetches one page;
   the client preserves `_more_changes`/`_more_projects` and never auto-pages.

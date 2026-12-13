@@ -207,8 +207,10 @@ for a catalog-only server (and requires OpenCode `execute` permission):
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT,
         // --gerrit-site "{env:GERRIT_SITE}" (catalog only when omitted),
         // --gerrit-ca-cert FILE (requires --gerrit-site).
-        "command": ["gerrit-rest-mcp", "--tool-mode", "direct"],
-        "codemode": false,
+        // Direct mode (default): omit --tool-mode (or use "direct") with "codemode": false.
+        // Code Mode: pass ["--tool-mode", "codemode"] with "codemode": true.
+        "command": ["gerrit-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true,
         "environment": {
           "GERRIT_USERNAME": "{env:GERRIT_USERNAME}",
           "GERRIT_HTTP_PASSWORD": "{env:GERRIT_HTTP_PASSWORD}"
@@ -219,8 +221,9 @@ for a catalog-only server (and requires OpenCode `execute` permission):
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT,
         // --zuul-site "{env:ZUUL_SITE}" (catalog only when omitted),
         // --zuul-ca-cert FILE (requires --zuul-site); ZUUL_API_TOKEN is optional (anonymous if absent).
-        "command": ["zuul-rest-mcp"],
-        "codemode": false,
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["zuul-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true,
         "environment": {
           "ZUUL_API_TOKEN": "{env:ZUUL_API_TOKEN}"
         }
@@ -230,8 +233,9 @@ for a catalog-only server (and requires OpenCode `execute` permission):
         // Optional: --timeout-seconds SECONDS, --bind HOST:PORT,
         // --confluence-site "{env:CONFLUENCE_SITE}" (catalog only when omitted; live use requires CONFLUENCE_API_TOKEN),
         // --confluence-ca-cert FILE (requires --confluence-site).
-        "command": ["confluence-rest-mcp"],
-        "codemode": false,
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["confluence-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true,
         "environment": {
           "CONFLUENCE_API_TOKEN": "{env:CONFLUENCE_API_TOKEN}"
         }
@@ -244,8 +248,9 @@ for a catalog-only server (and requires OpenCode `execute` permission):
         // requires a site), --jira-ca-cert FILE and --download-root DIR (require a site;
         // download root defaults to the server startup cwd), --jql-poll-seconds SECONDS
         // (default 60; range 1 to 3600).
-        "command": ["jira-rest-mcp"],
-        "codemode": false,
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["jira-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true,
         "environment": {
           "JIRA_API_TOKEN": "{env:JIRA_API_TOKEN}"
         }
@@ -254,8 +259,9 @@ for a catalog-only server (and requires OpenCode `execute` permission):
         "type": "local",
         // Optional: --sonarqube-site "{env:SONARQUBE_SITE}", --sonarqube-ca-cert FILE,
         // --openapi-url URL, --timeout-seconds SECONDS, --bind HOST:PORT.
-        "command": ["sonarqube-rest-mcp"],
-        "codemode": false,
+        // For direct mode instead of Code Mode, omit --tool-mode and set "codemode": false.
+        "command": ["sonarqube-rest-mcp", "--tool-mode", "codemode"],
+        "codemode": true,
         "environment": {
           "SONARQUBE_API_TOKEN": "{env:SONARQUBE_API_TOKEN}"
         }

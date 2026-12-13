@@ -154,7 +154,7 @@ async fn companion_wrappers(
     let rest_tools = if let Some(document) = &document {
         super::catalog::validate_document(document)?;
         cli = cli.with_startup_file("--openapi-snapshot", document)?;
-        super::catalog::rest_tools(document)?
+        super::semantic::rest_tools(document)?
     } else {
         cmd_mcp::RestToolRegistry::default()
     };

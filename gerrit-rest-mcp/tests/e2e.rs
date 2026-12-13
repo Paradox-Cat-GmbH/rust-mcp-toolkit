@@ -100,10 +100,56 @@ async fn tool_modes() {
                 .is_err()
         );
     }
+    let changes_tool = tools
+        .tools
+        .iter()
+        .find(|t| t.name == "gerrit_changes")
+        .unwrap();
+    let changes_schema = serde_json::to_value(&changes_tool.input_schema).unwrap();
+    assert_eq!(changes_schema["required"], json!(["q"]));
+    assert_eq!(changes_schema["properties"]["n"]["type"], json!("integer"));
+    assert_eq!(changes_schema["properties"]["n"]["minimum"], json!(1));
+    assert_eq!(changes_schema["properties"]["n"]["maximum"], json!(200));
+    assert_eq!(changes_schema["properties"]["n"]["default"], json!(25));
+    assert!(changes_schema["properties"]["n"]["description"].is_string());
+    assert_eq!(changes_schema["properties"]["S"]["type"], json!("integer"));
+    assert_eq!(changes_schema["properties"]["S"]["minimum"], json!(0));
+    assert_eq!(
+        changes_schema["properties"]["S"]["maximum"],
+        json!(u32::MAX)
+    );
+    assert_eq!(changes_schema["properties"]["S"]["default"], json!(0));
+    assert!(changes_schema["properties"]["q"]["description"].is_string());
+
+    let diff_tool = tools
+        .tools
+        .iter()
+        .find(|t| t.name == "gerrit_changes_revisions_files_diff")
+        .unwrap();
+    let diff_schema = serde_json::to_value(&diff_tool.input_schema).unwrap();
+    assert_eq!(
+        diff_schema["properties"]["whitespace"]["enum"],
+        json!([
+            "IGNORE_NONE",
+            "IGNORE_TRAILING",
+            "IGNORE_LEADING_AND_TRAILING",
+            "IGNORE_ALL"
+        ])
+    );
+    assert_eq!(diff_schema["properties"]["base"]["type"], json!("integer"));
+    assert_eq!(diff_schema["properties"]["base"]["minimum"], json!(1));
+    assert_eq!(
+        diff_schema["properties"]["parent"]["type"],
+        json!("integer")
+    );
+    assert!(diff_schema["properties"]["change_id"]["description"].is_string());
+    assert!(diff_schema["properties"]["revision_id"]["description"].is_string());
+    assert!(diff_schema["properties"]["file_id"]["description"].is_string());
+
     let data = code_call(
         &client,
         "gerrit_projects_branches",
-        json!({"project_name":"org/repo", "n":"2","S":"0"}),
+        json!({"project_name":"org/repo", "n": 2, "S": 0}),
     )
     .await;
     assert!(data["data"].is_object());
@@ -111,7 +157,7 @@ async fn tool_modes() {
     let data = code_call(
         &client,
         "gerrit_changes",
-        json!({"q":"-a=b","n":"2","S":"0"}),
+        json!({"q":"-a=b","n": 2.0,"S": 0}),
     )
     .await;
     assert!(data["data"].is_object());
@@ -122,10 +168,27 @@ async fn tool_modes() {
     ))
     .unwrap();
     assert_eq!(url.query_pairs().find(|(k, _)| k == "q").unwrap().1, "-a=b");
+    // Omitted n/S default to n=25, S=0 on list endpoints.
+    let data = code_call(&client, "gerrit_changes", json!({"q":"status:open"})).await;
+    assert!(data["data"].is_object());
+    let default_request = f.requests.lock().unwrap()[2].clone();
+    let default_url = reqwest::Url::parse(&format!(
+        "https://localhost{}",
+        default_request.split_whitespace().nth(1).unwrap()
+    ))
+    .unwrap();
+    assert_eq!(
+        default_url.query_pairs().find(|(k, _)| k == "n").unwrap().1,
+        "25"
+    );
+    assert_eq!(
+        default_url.query_pairs().find(|(k, _)| k == "S").unwrap().1,
+        "0"
+    );
     let failure = code_call(
         &client,
         "gerrit_projects_branches",
-        json!({"project_name":"../bad", "n":"2", "S":"0"}),
+        json!({"project_name":"../bad", "n": 2, "S": 0}),
     )
     .await;
     assert!(failure["error"].is_string());
@@ -141,17 +204,26 @@ async fn tool_modes() {
                 .is_err()
         );
     }
-    assert!(
-        client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("gerrit_changes")
-                    .with_arguments(json!({"q":"x"}).as_object().unwrap().clone())
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(f.requests.lock().unwrap().len(), 2);
+    // Missing required q and mismatched or non-exact numeric primitive types fail before HTTP.
+    for args in [
+        json!({}),
+        json!({"q":"x","n": 1.5}),
+        json!({"q":"x","n": 18446744073709551616.0}),
+        json!({"q":"x","n": true}),
+    ] {
+        assert!(
+            client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new("gerrit_changes")
+                        .with_arguments(args.as_object().unwrap().clone())
+                )
+                .await
+                .is_err(),
+            "{args}"
+        );
+    }
+    assert_eq!(f.requests.lock().unwrap().len(), 3);
     client.close().await.unwrap();
 }
 const USER: &str = "fixture-reader";

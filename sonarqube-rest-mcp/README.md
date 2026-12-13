@@ -31,6 +31,31 @@ sonarqube-cli --sonarqube-site https://sonarqube.example check-config
 sonarqube-cli --sonarqube-site https://sonarqube.example get --path /api/projects/search --query q=example
 ```
 
+OpenCode V2 local-server configuration (Code Mode shown; for direct mode, omit
+`--tool-mode codemode` and set `"codemode": false`; inherit `SONARQUBE_API_TOKEN`
+in the server environment):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "sonarqube": {
+        "type": "local",
+        "command": [
+          "/absolute/path/to/sonarqube-rest-mcp",
+          "--tool-mode",
+          "codemode",
+          "--sonarqube-site",
+          "https://sonarqube.example"
+        ],
+        "codemode": true
+      }
+    }
+  }
+}
+```
+
 An optional `--openapi-url` must point exactly to
 `https://sonarqube.example/api/webservices/list` on the same configured HTTPS
 origin, without userinfo, query or fragment. Despite the flag name, the endpoint

@@ -162,7 +162,10 @@ In direct mode the server SHALL expose exactly two MCP tools: `jira_command`, fo
 CLI arguments to native `get`, `catalog` and the separately startup-gated
 `assign-self` command, and `jira_jql_watch`, a typed object-schema control for
 read-only JQL watches. There SHALL be no inspection or ACLI tool. Codemode SHALL
-expose dynamically generated per-endpoint GET tools from the configured source,
+expose dynamically generated per-endpoint GET tools from the configured source
+(using deterministic path-derived names whenever an OpenAPI `operationId` is
+missing, generic, numeric-suffixed, or duplicated across exposed GET routes, and
+projecting native scalar parameter schemas including bounds and defaults),
 `jira_download_attachment` and `jira_jql_watch`, plus `jira_assign_self` only with
 `--write`; `jira_command`, `jira_catalog` and `jira_get` SHALL be unknown tools.
 Without a source there are no endpoint tools. The catalog SHALL use a required
