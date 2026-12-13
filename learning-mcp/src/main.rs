@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use learning_mcp::{LearningServer, Repository};
+use learning_mcp::{LearningCodemodeServer, LearningServer, Repository};
 use rmcp::ServiceExt;
 use std::net::SocketAddr;
 
@@ -11,6 +11,9 @@ use std::net::SocketAddr;
     about = "MCP wrapper for learning-cli; begin with learning_command args=['--help'], then ['guide'] for focused guides"
 )]
 struct Cli {
+    /// Tool interface: direct exposes learning_command; codemode exposes typed semantic tools.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Serve Streamable HTTP at /mcp instead of stdio. Numeric loopback host:port only.
     #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
@@ -36,18 +39,50 @@ async fn main() -> anyhow::Result<()> {
     let wrapper = cmd_mcp::CliWrapper::new(
         "learning-cli",
         vec![],
-        vec!["--bind", "--timeout-seconds", "--root", "--cwd"],
+        vec![
+            "--bind",
+            "--timeout-seconds",
+            "--root",
+            "--cwd",
+            "--tool-mode",
+        ],
         std::time::Duration::from_secs(cli.timeout_seconds),
         "learning-mcp",
     )?
     .with_directory(file, &path)?;
-    wrapper.check_configuration().await?;
-    let server = LearningServer::new(wrapper);
-    if let Some(bind) = cli.bind {
-        cmd_mcp::serve_http(&bind, "learning-mcp", move || Ok(server.clone())).await
+    let wrapper = if cli.tool_mode == cmd_mcp::ToolMode::Codemode {
+        wrapper.with_json_output()
     } else {
-        let service = server.serve(rmcp::transport::stdio()).await?;
-        service.waiting().await?;
-        Ok(())
+        wrapper
+    };
+    wrapper.check_configuration().await?;
+    match (cli.tool_mode, cli.bind) {
+        (cmd_mcp::ToolMode::Direct, Some(bind)) => {
+            cmd_mcp::serve_http(&bind, "learning-mcp", move || {
+                Ok(LearningServer::new(wrapper.clone()))
+            })
+            .await?
+        }
+        (cmd_mcp::ToolMode::Codemode, Some(bind)) => {
+            cmd_mcp::serve_http(&bind, "learning-mcp", move || {
+                Ok(LearningCodemodeServer::new(wrapper.clone()))
+            })
+            .await?
+        }
+        (cmd_mcp::ToolMode::Direct, None) => {
+            LearningServer::new(wrapper)
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
+        (cmd_mcp::ToolMode::Codemode, None) => {
+            LearningCodemodeServer::new(wrapper)
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
     }
+    Ok(())
 }

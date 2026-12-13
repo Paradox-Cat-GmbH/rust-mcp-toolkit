@@ -342,6 +342,34 @@ async fn start_stdio(
     (service, notifications)
 }
 
+#[tokio::test]
+async fn codemode_preserves_watch_events() {
+    let fixture = JqlFixture::start().await;
+    let jql = "project = CODEMODE";
+    fixture.set_matches(jql, vec![]);
+    let (handler, mut notifications) = client();
+    let mut command = fixture.command(1, 5);
+    command.args(["--tool-mode", "codemode"]);
+    let service = mcp_client::stdio(command, handler).await.unwrap();
+    let discovery = custom_call(&service, "server/discover", json!({})).await;
+    assert_eq!(
+        discovery["capabilities"]["extensions"][EVENTS_EXTENSION],
+        json!({})
+    );
+    let catalog = custom_call(&service, "events/list", json!({})).await;
+    assert_eq!(catalog["events"][0]["name"], EVENT_NAME);
+    let created = create_watch(&service, jql).await;
+    let watch_id = created["watch_id"].as_str().unwrap();
+    let stream = open_events(&service, watch_id).await;
+    let active = next_notification(&mut notifications, "notifications/events/active").await;
+    let subscription = active.subscription_id.unwrap();
+    let issue = Issue::new("106", "JQL-106", "newly matched");
+    fixture.set_matches(jql, vec![issue.clone()]);
+    let event = next_notification(&mut notifications, "notifications/events/event").await;
+    assert_event(&event, watch_id, &issue, &subscription);
+    cancel_events(stream).await;
+}
+
 fn start_http_server(fixture: &JqlFixture, poll_seconds: u64) -> (Child, String) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = listener.local_addr().unwrap().to_string();

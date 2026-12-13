@@ -1,5 +1,5 @@
 //! Complete results with bounded active capture. Completed output is not stored.
-use super::{CallTimer, CmdResult, ProgressReporter, checked_command_deadline};
+use super::{CallTimer, CmdResult, ProgressReporter, ToolMode, checked_command_deadline};
 use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 /// Maximum combined captured bytes and maximum serialized application result.
 pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const OUTPUT_FORMAT_ENV: &str = "RUST_MCP_OUTPUT_FORMAT";
 
 /// Bounded raw response tail for HTTP adapters. No completed response storage.
 #[derive(Default)]
@@ -178,12 +179,14 @@ fn escaped_size(text: &str) -> usize {
 enum ResultFormat {
     Text,
     Structured,
+    Json,
 }
 
 impl ResultFormat {
     fn text_size(self, text: &str) -> usize {
         match self {
             Self::Text => text.len(),
+            Self::Json => escaped_size(text),
             // Initial estimate only: actual YAML emission is authoritative below.
             Self::Structured => {
                 escaped_size(text) + 2 * text.bytes().filter(|&b| b == b'\n').count()
@@ -194,13 +197,16 @@ impl ResultFormat {
     fn entry_overhead(self) -> usize {
         match self {
             Self::Text => 0,
-            Self::Structured => 16,
+            Self::Structured | Self::Json => 16,
         }
     }
 
     fn write(self, writer: &mut impl std::io::Write, result: &CmdResult) -> std::io::Result<()> {
         if matches!(self, Self::Structured) {
             return serde_yaml_ng::to_writer(writer, result).map_err(std::io::Error::other);
+        }
+        if matches!(self, Self::Json) {
+            return serde_json::to_writer(writer, result).map_err(std::io::Error::other);
         }
         let exit_code = result.exit_code.map(|code| code.to_string());
         let mut separator = "";
@@ -259,6 +265,19 @@ fn keep_tail(lines: &mut Vec<String>, mut budget: usize, format: ResultFormat) {
 /// Render command metadata and unescaped streams as readable MCP text.
 pub fn serialize_execution(result: CmdResult) -> String {
     serialize_response(result, ResultFormat::Text)
+}
+
+/// Render command results as bounded JSON.
+pub fn serialize_json_execution(result: CmdResult) -> String {
+    serialize_response(result, ResultFormat::Json)
+}
+
+/// Render a command result using the selected tool mode.
+pub fn serialize_execution_for_mode(result: CmdResult, mode: ToolMode) -> String {
+    match mode {
+        ToolMode::Direct => serialize_execution(result),
+        ToolMode::Codemode => serialize_json_execution(result),
+    }
 }
 
 /// Preserve structured adapter failure causes when large diagnostics need tails.
@@ -388,6 +407,28 @@ fn serialize_structured_with_limit(value: &impl serde::Serialize, limit: usize) 
     serialize_response_with_limit(result, ResultFormat::Structured, limit)
 }
 
+/// Render a structured value as JSON, returning a bounded error envelope on overflow.
+pub fn serialize_json_value(value: &impl serde::Serialize) -> String {
+    serialize_json_value_with_limit(value, OUTPUT_LIMIT)
+}
+
+fn serialize_json_value_with_limit(value: &impl serde::Serialize, limit: usize) -> String {
+    let text = serde_json::to_string(value).expect("JSON value serialization");
+    if text.len() <= limit {
+        return text;
+    }
+    let mut result = CmdResult {
+        output: vec![text],
+        ..CmdResult::default()
+    };
+    mark_overflow(&mut result);
+    serialize_response_with_limit(result, ResultFormat::Json, limit)
+}
+
+pub(crate) fn cli_json_output() -> bool {
+    std::env::var_os(OUTPUT_FORMAT_ENV).as_deref() == Some(std::ffi::OsStr::new("json"))
+}
+
 fn cli_output_limit() -> usize {
     if std::env::var_os("RUST_MCP_CLI").is_some() {
         OUTPUT_LIMIT - 1024
@@ -399,12 +440,20 @@ fn cli_output_limit() -> usize {
 /// Reserve space for the real process result envelope when called through MCP.
 /// Standalone CLI output retains the full shared safety ceiling.
 pub fn serialize_cli_structured(value: &impl serde::Serialize) -> String {
-    serialize_structured_with_limit(value, cli_output_limit())
+    if cli_json_output() {
+        serialize_json_value_with_limit(value, cli_output_limit())
+    } else {
+        serialize_structured_with_limit(value, cli_output_limit())
+    }
 }
 pub fn serialize_cli_error(error: impl Into<String>) -> String {
     serialize_response_with_limit(
         CmdResult::err(error),
-        ResultFormat::Structured,
+        if cli_json_output() {
+            ResultFormat::Json
+        } else {
+            ResultFormat::Structured
+        },
         cli_output_limit(),
     )
 }

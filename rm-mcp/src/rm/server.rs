@@ -39,6 +39,9 @@ use std::time::Instant;
     about = "MCP server for safe filesystem removal operations"
 )]
 struct Cli {
+    /// Tool interface: direct exposes remove_path; codemode exposes typed prepare_remove and confirm_remove.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Serve over HTTP instead of stdio. Bind to the given host:port.
     #[arg(long = "bind", value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
@@ -54,6 +57,30 @@ struct Cli {
     /// Protected path component name. May be repeated. Defaults to .git when omitted.
     #[arg(long = "protect", value_name = "NAME")]
     protect: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PrepareRemoveRequest {
+    /// One sandbox-relative path, subject to protected-name and root checks.
+    path: String,
+    /// Whether to remove directories recursively; must match confirmation.
+    recursive: bool,
+    /// Request sandbox root; must match confirmation.
+    cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConfirmRemoveRequest {
+    /// The same sandbox-relative path used during preparation.
+    path: String,
+    /// The same recursive flag used during preparation.
+    recursive: bool,
+    /// One-time approval token returned by preparation.
+    request_id: String,
+    /// The same request sandbox root used during preparation.
+    cwd: Option<String>,
 }
 
 /// The server holds no removal root at all: every request resolves its own
@@ -484,14 +511,75 @@ impl RmServer {
     }
 }
 
+#[derive(Clone)]
+struct CodemodeServer(RmServer);
+
+#[tool_router(server_handler)]
+impl CodemodeServer {
+    /// Inspect a removal and issue a root-bound, one-time approval. Returns JSON {success, action, dry_run, path, error, request_id, request_expires_at_unix_ms, request_expires_in_seconds}; unavailable values are null, including on errors.
+    #[tool]
+    async fn prepare_remove(
+        &self,
+        Parameters(request): Parameters<PrepareRemoveRequest>,
+    ) -> String {
+        let response = perform_remove_async(
+            &self.0,
+            RemoveRequest {
+                path: request.path,
+                recursive: request.recursive,
+                cwd: request.cwd,
+                dry_run: true,
+                request_id: None,
+            },
+        )
+        .await;
+        cmd_mcp::serialize_json_value(&response)
+    }
+
+    /// Execute a previously approved removal, consuming its one-time token. Returns JSON {success, action, dry_run, path, error, request_id, request_expires_at_unix_ms, request_expires_in_seconds}; unavailable values are null, including on errors.
+    #[tool]
+    async fn confirm_remove(
+        &self,
+        Parameters(request): Parameters<ConfirmRemoveRequest>,
+    ) -> String {
+        let response = perform_remove_async(
+            &self.0,
+            RemoveRequest {
+                path: request.path,
+                recursive: request.recursive,
+                cwd: request.cwd,
+                dry_run: false,
+                request_id: Some(request.request_id),
+            },
+        )
+        .await;
+        cmd_mcp::serialize_json_value(&response)
+    }
+}
+
 pub(crate) async fn run() -> anyhow::Result<()> {
     let (cli, server) = startup_server().await?;
 
-    if let Some(bind_addr) = cli.bind {
-        validate_bind_addr(&bind_addr)?;
-        serve_http(&bind_addr, "rm_mcp", move || Ok(server.clone())).await?;
-    } else {
-        server.serve(stdio()).await?.waiting().await?;
+    if let Some(bind_addr) = &cli.bind {
+        validate_bind_addr(bind_addr)?;
+    }
+    match (cli.tool_mode, cli.bind) {
+        (cmd_mcp::ToolMode::Direct, Some(bind)) => {
+            serve_http(&bind, "rm_mcp", move || Ok(server.clone())).await?
+        }
+        (cmd_mcp::ToolMode::Codemode, Some(bind)) => {
+            serve_http(&bind, "rm_mcp", move || Ok(CodemodeServer(server.clone()))).await?
+        }
+        (cmd_mcp::ToolMode::Direct, None) => {
+            server.serve(stdio()).await?.waiting().await?;
+        }
+        (cmd_mcp::ToolMode::Codemode, None) => {
+            CodemodeServer(server)
+                .serve(stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
     }
 
     Ok(())

@@ -1,7 +1,7 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, canonicalize_cwd, parse_timeout_seconds,
-    progress_reporter, run_cmd, serialize_bounded, serve_http,
+    progress_reporter, run_cmd, serialize_execution_for_mode, serve_http,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
@@ -22,11 +22,16 @@ struct Cli {
     /// Maximum command duration in seconds (1..=1800; default 300).
     #[arg(long = "timeout-seconds", value_name = "SECONDS", default_value_t = COMMAND_TIMEOUT.as_secs(), value_parser = parse_timeout_seconds)]
     timeout_seconds: u64,
+
+    /// Result presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 #[derive(Clone)]
 struct BlenderServer {
     timeout: Duration,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -52,13 +57,15 @@ impl BlenderServer {
         let _timer = CallTimer::new(PREFIX, "blender_command");
         let validated_cwd = match canonicalize_cwd(cwd.as_deref()) {
             Ok(Some(path)) if !path.is_dir() => {
-                return serialize_bounded(CmdResult::err(format!(
-                    "Invalid cwd {}: not a directory",
-                    path.display()
-                )));
+                return serialize_execution_for_mode(
+                    CmdResult::err(format!("Invalid cwd {}: not a directory", path.display())),
+                    self.tool_mode,
+                );
             }
             Ok(cwd) => cwd,
-            Err(error) => return serialize_bounded(CmdResult::err(error)),
+            Err(error) => {
+                return serialize_execution_for_mode(CmdResult::err(error), self.tool_mode);
+            }
         };
         let mut cmd = Command::new("blender");
         cmd.args(&args);
@@ -66,8 +73,9 @@ impl BlenderServer {
             cmd.current_dir(working_dir);
         }
         let progress = progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
-        cmd_mcp::serialize_execution(
+        serialize_execution_for_mode(
             run_cmd(&mut cmd, PREFIX, "blender", self.timeout, progress).await,
+            self.tool_mode,
         )
     }
 }
@@ -76,6 +84,7 @@ impl BlenderServer {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let timeout = Duration::from_secs(cli.timeout_seconds);
+    let tool_mode = cli.tool_mode;
     eprintln!("blender_mcp: starting MCP server");
     if let Some(bind) = cli.bind {
         let address: std::net::SocketAddr = bind
@@ -85,9 +94,12 @@ async fn main() -> anyhow::Result<()> {
             address.ip().is_loopback(),
             "refusing to expose blender-mcp over non-loopback HTTP bind address {bind}"
         );
-        serve_http(&bind, "blender_mcp", move || Ok(BlenderServer { timeout })).await?;
+        serve_http(&bind, "blender_mcp", move || {
+            Ok(BlenderServer { timeout, tool_mode })
+        })
+        .await?;
     } else {
-        BlenderServer { timeout }
+        BlenderServer { timeout, tool_mode }
             .serve(stdio())
             .await?
             .waiting()

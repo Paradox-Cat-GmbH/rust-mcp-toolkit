@@ -114,7 +114,7 @@ Offline catalog SHALL work without a site or token and return empty discovery. A
 
 ### Requirement: SONAR-003 CLI and transports
 
-The package SHALL expose `sonarqube-cli` and one args-only `sonarqube_command` MCP tool through stdio or optional loopback-only HTTP. Startup configuration and token SHALL be pinned to child invocations. Parser diagnostics SHALL NOT disclose the configured token, including when it appears in invalid arguments. Public binds, unsafe origin configuration and invalid deadlines SHALL fail before serving. The shared deadline range is 1–1800 seconds.
+The package SHALL expose `sonarqube-cli` and, in direct mode, one args-only `sonarqube_command` MCP tool through stdio or optional loopback-only HTTP; codemode follows CMD-017. Startup configuration and token SHALL be pinned to child invocations. Parser diagnostics SHALL NOT disclose the configured token, including when it appears in invalid arguments. Public binds, unsafe origin configuration and invalid deadlines SHALL fail before serving. The shared deadline range is 1–1800 seconds.
 
 #### Scenario: (SONAR-003-a) Offline CLI and MCP contract
 - **WHEN** an unconfigured client uses native help and catalog and the MCP adapter

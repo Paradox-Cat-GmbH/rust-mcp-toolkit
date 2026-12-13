@@ -187,12 +187,12 @@ those generated sections.
 
 ### Requirement: SPEC-005 MCP listing and validation tools
 
-The `spec-mcp` binary SHALL expose exactly one `spec_command` args-only MCP tool
+In direct mode the `spec-mcp` binary SHALL expose exactly one `spec_command` args-only MCP tool
 over supported transports, executing the trusted `spec-cli` companion. Existing
 operation names in the scenarios below denote CLI operations: underscored names
 map to kebab-case command names and selector/cwd fields map to long flags.
 Structured response and issues-only assertions refer to native YAML stdout,
-inside real process status/stdout/stderr presentation, not the outer MCP envelope.
+inside real process status/stdout/stderr presentation, not the outer MCP envelope. Codemode is governed by CMD-017.
 `list` SHALL remain an explicit CLI alias for `list-capabilities`; neither command
 SHALL return the old nested `RepositoryView`.
 Successful capability listing SHALL return only compact capability summaries
@@ -230,8 +230,8 @@ command interface in acceptance criteria for repositories using spec-mcp.
 
 Every specification CLI operation, including authorities, setup, discovery, task selection,
 reconciliation and validation, SHALL present its complete structured stdout as
-shared readable YAML text rather than a JSON document. MCP SHALL report actual
-process status and labeled stdout/stderr. Multiline instructions
+shared readable YAML text rather than a JSON document. In direct mode MCP SHALL report actual
+process status and labeled stdout/stderr; codemode follows CMD-017. Multiline instructions
 and examples SHALL use physical literal-block lines where representable. Field
 names, types, scoped data, authorization and filesystem effects remain unchanged.
 
@@ -552,7 +552,7 @@ over a target repository.
 
 ### Requirement: SPEC-010 CLI frontends
 
-The package SHALL ship `spec-cli` beside `spec-mcp`, exposing standard offline Clap top-level/command help (`--help`, `-h`, and `help`), complete focused authority and all existing discovery/setup/validation operations. Top-level help SHALL list and briefly describe direct `spec-auth`, `task-auth` and `reconcile` commands. MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Each authority command SHALL return its complete versioned structured guide in one request, including applicable bootstrap/evidence examples and validation contract, without pagination options or metadata and without a local-mirror prerequisite. The shared tool output safety ceiling remains applicable.
+The package SHALL ship `spec-cli` beside `spec-mcp`, exposing standard offline Clap top-level/command help (`--help`, `-h`, and `help`), complete focused authority and all existing discovery/setup/validation operations. Top-level help SHALL list and briefly describe direct `spec-auth`, `task-auth` and `reconcile` commands. In direct mode MCP SHALL expose one lean `spec_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup authorization; codemode follows CMD-017. Request `--cwd` SHALL retain canonical directory/origin authorization; callers SHALL NOT add startup allowlist entries. Each authority command SHALL return its complete versioned structured guide in one request, including applicable bootstrap/evidence examples and validation contract, without pagination options or metadata and without a local-mirror prerequisite. The shared tool output safety ceiling remains applicable.
 
 #### Scenario: (SPEC-010-a) CLI and MCP command interfaces
 - **WHEN** clients use standard native help, direct authority commands and the MCP command adapter

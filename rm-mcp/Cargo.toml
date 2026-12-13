@@ -22,7 +22,7 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 [dev-dependencies]
 serde_yaml_ng = "0.10"
-rmcp = { workspace = true, features = ["default", "client", "transport-child-process"] }
+rmcp = { workspace = true, features = ["default", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 
 [lints]

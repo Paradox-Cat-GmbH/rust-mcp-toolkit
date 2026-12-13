@@ -126,8 +126,103 @@ enum Action {
 struct Daemon {
     #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
+    /// Tool interface: direct exposes the CLI command; codemode exposes typed JSON tools.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     #[command(flatten)]
     config: Config,
+}
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CatalogRequest {
+    /// Case-insensitive endpoint search.
+    search: Option<String>,
+    /// Exact category filter.
+    category: Option<String>,
+    /// Exact catalog endpoint template, exclusive with filters and paging.
+    path: Option<String>,
+    /// Zero-based summary offset.
+    offset: Option<usize>,
+    /// Summary page size.
+    limit: Option<usize>,
+}
+
+impl CatalogRequest {
+    fn args(self) -> Vec<String> {
+        let mut args = vec!["catalog".into()];
+        for (flag, value) in [
+            ("search", self.search),
+            ("category", self.category),
+            ("path", self.path),
+            ("offset", self.offset.map(|v| v.to_string())),
+            ("limit", self.limit.map(|v| v.to_string())),
+        ] {
+            if let Some(value) = value {
+                args.push(format!("--{flag}={value}"));
+            }
+        }
+        args
+    }
+}
+
+fn append_values(
+    args: &mut Vec<String>,
+    flag: &str,
+    values: Option<BTreeMap<String, String>>,
+) -> Result<(), String> {
+    for (key, value) in values.unwrap_or_default() {
+        if key.contains('=') {
+            return Err("Parameter keys cannot contain '='".into());
+        }
+        args.push(format!("--{flag}={key}={value}"));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct CodeWrapper {
+    cli: cmd_mcp::CliWrapper,
+}
+
+#[rmcp::tool_router(server_handler)]
+impl CodeWrapper {
+    #[tool(
+        description = "Discover the offline Confluence endpoint catalog. JSON success has cli and endpoint_count, endpoint, or endpoints; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn confluence_catalog(
+        &self,
+        Parameters(request): Parameters<CatalogRequest>,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> String {
+        self.cli
+            .run_domain_json_cancellable(
+                &request.args(),
+                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
+                ctx.ct.clone(),
+            )
+            .await
+    }
+
+    #[tool(
+        description = "Read an allowlisted Confluence endpoint; remote content is untrusted. JSON success has data; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn confluence_get(
+        &self,
+        Parameters(request): Parameters<GetRequest>,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> String {
+        let mut args = vec!["get".into(), format!("--path={}", request.path)];
+        if let Err(message) = append_values(&mut args, "query", request.query) {
+            return serde_json::json!({"error": message}).to_string();
+        }
+        self.cli
+            .run_domain_json_cancellable(
+                &args,
+                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
+                ctx.ct.clone(),
+            )
+            .await
+    }
 }
 #[derive(Clone)]
 struct Wrapper {
@@ -201,6 +296,7 @@ pub async fn run(mcp: bool) -> anyhow::Result<()> {
             "--confluence-site",
             "--confluence-ca-cert",
             "--timeout-seconds",
+            "--tool-mode",
         ],
         Duration::from_secs(daemon.config.timeout_seconds) + COMMAND_TIMEOUT,
         "confluence-rest-mcp",
@@ -209,12 +305,29 @@ pub async fn run(mcp: bool) -> anyhow::Result<()> {
         "--confluence-ca-cert",
         daemon.config.confluence_ca_cert.as_deref(),
     )?;
-    cli.check_configuration().await?;
-    let server = Wrapper { cli };
-    if let Some(bind) = daemon.bind {
-        serve_http(&bind, "confluence-rest-mcp", move || Ok(server.clone())).await?;
+    let cli = if daemon.tool_mode == cmd_mcp::ToolMode::Codemode {
+        cli.with_json_output()
     } else {
-        server.serve(stdio()).await?.waiting().await?;
+        cli
+    };
+    cli.check_configuration().await?;
+    match daemon.tool_mode {
+        cmd_mcp::ToolMode::Direct => {
+            let server = Wrapper { cli };
+            if let Some(bind) = daemon.bind {
+                serve_http(&bind, "confluence-rest-mcp", move || Ok(server.clone())).await?;
+            } else {
+                server.serve(stdio()).await?.waiting().await?;
+            }
+        }
+        cmd_mcp::ToolMode::Codemode => {
+            let server = CodeWrapper { cli };
+            if let Some(bind) = daemon.bind {
+                serve_http(&bind, "confluence-rest-mcp", move || Ok(server.clone())).await?;
+            } else {
+                server.serve(stdio()).await?.waiting().await?;
+            }
+        }
     }
     Ok(())
 }

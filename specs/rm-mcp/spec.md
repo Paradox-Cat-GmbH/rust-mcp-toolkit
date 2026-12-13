@@ -551,7 +551,7 @@ git invocation path can bypass it.
 - **Tests:** none
 
 ### Requirement: RMMCP-012 Structured response envelope
-Every removal SHALL return readable YAML text, not a JSON document, with the fields `success`, `action`
+In default direct mode every removal SHALL return readable YAML text, not a JSON document, with the fields `success`, `action`
 (`would_remove` for an approved dry run, `removed` for a successful execute, or
 `error`), `dry_run`, `path` (the normalized relative-path echo on success),
 `error`, and the approval fields `request_id`,

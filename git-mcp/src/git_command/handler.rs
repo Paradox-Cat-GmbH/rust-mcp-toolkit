@@ -7,7 +7,8 @@ use super::{
     require_fetch_authorized_repository,
 };
 use cmd_mcp::{
-    CallTimer, CmdResult, canonicalize_cwd, progress_reporter, run_cmd, serialize_bounded,
+    CallTimer, CmdResult, canonicalize_cwd, progress_reporter, run_cmd,
+    serialize_execution_for_mode,
 };
 use git_support::RepoIdentity;
 use rmcp::handler::server::wrapper::Parameters;
@@ -24,14 +25,21 @@ pub(crate) struct GitServer {
     write: bool,
     allowed_repos: Vec<RepoIdentity>,
     timeout: Duration,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 impl GitServer {
-    pub(crate) fn new(write: bool, allowed_repos: Vec<RepoIdentity>, timeout: Duration) -> Self {
+    pub(crate) fn new(
+        write: bool,
+        allowed_repos: Vec<RepoIdentity>,
+        timeout: Duration,
+        tool_mode: cmd_mcp::ToolMode,
+    ) -> Self {
         Self {
             write,
             allowed_repos,
             timeout,
+            tool_mode,
         }
     }
 }
@@ -352,7 +360,8 @@ impl GitServer {
                 command, args, cwd, self.write
             ),
         );
-        let error_response = |error: String| serialize_bounded(CmdResult::err(error));
+        let error_response =
+            |error: String| serialize_execution_for_mode(CmdResult::err(error), self.tool_mode);
         let args_vec = args.as_deref().unwrap_or(&[]);
         let leased_push = match check_git_safety(&command, args_vec, self.write) {
             Ok(leased_push) => leased_push,
@@ -376,7 +385,7 @@ impl GitServer {
         };
         let mut cmd = build_git_command(&input, operation, transfer_remote.as_deref());
         let progress = progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token());
-        cmd_mcp::serialize_execution(
+        serialize_execution_for_mode(
             run_cmd(
                 &mut cmd,
                 PREFIX,
@@ -385,6 +394,7 @@ impl GitServer {
                 progress,
             )
             .await,
+            self.tool_mode,
         )
     }
 }

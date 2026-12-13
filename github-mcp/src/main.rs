@@ -15,6 +15,9 @@ mod transport;
     after_help = "Requires gh in PATH and inherited gh authentication. For Enterprise, use gh auth login --hostname HOST or GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN; github.com tokens may use GH_TOKEN/GITHUB_TOKEN."
 )]
 struct Cli {
+    /// Tool presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     #[arg(long = "bind", value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
     /// Enable allowlisted GitHub write commands.

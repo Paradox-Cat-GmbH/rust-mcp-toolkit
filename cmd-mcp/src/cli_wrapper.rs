@@ -1,4 +1,7 @@
-use crate::{CmdResult, ProgressReporter, serialize_execution};
+use crate::{
+    CmdResult, ProgressReporter, ToolMode, serialize_execution, serialize_execution_for_mode,
+    serialize_json_execution,
+};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -64,6 +67,7 @@ fn cli_environment() -> Vec<(OsString, OsString)> {
         .filter(|(name, _)| {
             name != DIRECTORY_PATH
                 && name != "RUST_MCP_CLI"
+                && name != crate::output::OUTPUT_FORMAT_ENV
                 && name != crate::cli_cancel::CANCEL_FILE
         })
         .collect();
@@ -169,6 +173,11 @@ impl CliWrapper {
         self.environment.retain(|(key, _)| key != name);
         self.environment.push((name.into(), value.into()));
         self
+    }
+
+    /// Request JSON presentation from the trusted companion CLI.
+    pub fn with_json_output(self) -> Self {
+        self.with_environment(crate::output::OUTPUT_FORMAT_ENV, "json")
     }
 
     pub fn with_directory(mut self, directory: File, path: &str) -> anyhow::Result<Self> {
@@ -366,6 +375,49 @@ impl CliWrapper {
         })
     }
 
+    /// Execute a CLI command and present its result according to the tool mode.
+    pub fn run_cancellable_for_mode<'a>(
+        &'a self,
+        mode: ToolMode,
+        args: &'a [String],
+        progress: Option<Arc<dyn ProgressReporter>>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
+        Box::pin(async move {
+            serialize_execution_for_mode(
+                self.execute_with_cancellation(args, progress, cancellation)
+                    .await,
+                mode,
+            )
+        })
+    }
+
+    /// Return successful domain JSON directly, or a JSON execution envelope.
+    pub fn run_domain_json_cancellable<'a>(
+        &'a self,
+        args: &'a [String],
+        progress: Option<Arc<dyn ProgressReporter>>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
+        Box::pin(async move {
+            let mut result = self
+                .execute_with_cancellation(args, progress, cancellation)
+                .await;
+            if result.output.len() == 1
+                && result.status.is_none()
+                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&result.output[0])
+            {
+                let direct_success = result.is_success() && result.stderr.is_empty();
+                let structured_domain_failure =
+                    result.exit_code == Some(1) && is_json_failure_payload(&parsed);
+                if direct_success || structured_domain_failure {
+                    return result.output.remove(0);
+                }
+            }
+            serialize_json_execution(result)
+        })
+    }
+
     pub fn check_configuration(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
@@ -413,21 +465,40 @@ pub fn inherited_directory() -> anyhow::Result<Option<(File, String)>> {
     Ok(Some((file, path)))
 }
 
-/// Domain CLIs retain complete YAML values and signal unsuccessful operations
+fn is_json_failure_payload(value: &serde_json::Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.get("error").is_some_and(|v| !v.is_null())
+        || object.get("status").is_some_and(|v| !v.is_null())
+        || object.get("valid").and_then(serde_json::Value::as_bool) == Some(false)
+        || object
+            .get("issues")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|issues| !issues.is_empty())
+}
+
+/// Domain CLIs retain complete YAML/JSON values and signal unsuccessful operations
 /// with a real nonzero process exit code. Help is printed by Clap itself.
 pub fn emit_cli_output(text: &str) -> anyhow::Result<()> {
     std::io::stdout().lock().write_all(text.as_bytes())?;
-    // This text is emitted by our canonical YAML serializers, not an external
-    // CLI or remote body. Inspect only their unindented diagnostic records;
-    // reparsing a complete 64 MiB body would duplicate memory and delay cleanup.
-    // Remote strings are scalar-quoted/indented by the serializer and cannot
-    // introduce root records here.
-    let failed = text.lines().any(|line| {
-        (line.starts_with("error:") && line != "error: null")
-            || (line.starts_with("status:") && line != "status: null")
-            || line == "valid: false"
-            || line == "issues:"
-    });
+    let failed = if crate::output::cli_json_output() {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .is_some_and(|value| is_json_failure_payload(&value))
+    } else {
+        // This text is emitted by our canonical YAML serializers, not an external
+        // CLI or remote body. Inspect only their unindented diagnostic records;
+        // reparsing a complete 64 MiB body would duplicate memory and delay cleanup.
+        // Remote strings are scalar-quoted/indented by the serializer and cannot
+        // introduce root records here.
+        text.lines().any(|line| {
+            (line.starts_with("error:") && line != "error: null")
+                || (line.starts_with("status:") && line != "status: null")
+                || line == "valid: false"
+                || line == "issues:"
+        })
+    };
     anyhow::ensure!(!failed, "Command failed; see stdout diagnostics");
     Ok(())
 }

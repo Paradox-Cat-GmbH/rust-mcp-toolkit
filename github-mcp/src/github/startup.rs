@@ -36,6 +36,7 @@ pub(crate) async fn run(cli: Cli) -> anyhow::Result<()> {
     anyhow::ensure!(upload_root.is_dir(), "--upload-root is not a directory");
     let has_fixed_repo = fixed_repo.is_some();
     let server = GitHubServer {
+        tool_mode: cli.tool_mode,
         write: cli.write,
         allowed_repos,
         fixed_repo,

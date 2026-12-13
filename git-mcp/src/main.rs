@@ -15,6 +15,9 @@ use std::time::Duration;
     about = "MCP server for git operations; read-only by default, with constrained writes gated by --write and --allow-repo"
 )]
 struct Cli {
+    /// Tool presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     /// Serve over HTTP instead of stdio. Bind to the given host:port.
     #[arg(long = "bind", value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
@@ -55,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let allowed_repos = normalize_allowed_repos(cli.allow_repo).map_err(anyhow::Error::msg)?;
     let timeout = Duration::from_secs(cli.timeout_seconds);
-    let server = GitServer::new(cli.write, allowed_repos, timeout);
+    let server = GitServer::new(cli.write, allowed_repos, timeout, cli.tool_mode);
 
     eprintln!("git_mcp: starting MCP server");
 

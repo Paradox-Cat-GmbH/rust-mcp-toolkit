@@ -158,11 +158,11 @@ platforms SHALL fail closed rather than falling back to unsafe filesystem writes
 
 ### Requirement: JIRA-003 Progressive catalog
 
-The server SHALL expose exactly two MCP tools: `jira_command`, forwarding literal
+In direct mode the server SHALL expose exactly two MCP tools: `jira_command`, forwarding literal
 CLI arguments to native `get`, `catalog` and the separately startup-gated
 `assign-self` command, and `jira_jql_watch`, a typed object-schema control for
 read-only JQL watches. There SHALL be no inspection, ACLI or separate MCP download
-tool. The catalog SHALL use a required administrator-configured OpenAPI 3.x JSON
+tool. Codemode is governed by CMD-017. The catalog SHALL use a required administrator-configured OpenAPI 3.x JSON
 document for endpoint metadata, not Agile/auth families, plugins or live account
 permissions. Its bounded nonempty `info.version` SHALL be reported as document
 metadata only; execution authorization SHALL remain the reviewed Jira 10.3.26
@@ -244,8 +244,8 @@ write permission and root; loopback is not authentication.
 
 GET, catalog and download metadata SHALL return complete redacted values in native
 CLI stdout as readable YAML text with indented fields, lists and literal multiline
-values, without JSON or an encoded payload string. MCP SHALL execute the trusted
-companion and report real process status and labeled stdout/stderr. Structured
+values, without JSON or an encoded payload string. In direct mode MCP SHALL execute the trusted
+companion and report real process status and labeled stdout/stderr; codemode follows CMD-017. Structured
 response/data assertions refer to the unchanged payload inside stdout. GET retains its `data` field;
 catalog and download metadata retain their own payload fields. Genuine string
 values SHALL remain unchanged apart from required redaction and reversible scalar quoting.
@@ -275,7 +275,7 @@ overflow returns an explicit incomplete error with a redacted tail.
 
 ### Requirement: JIRA-006 CLI frontends
 
-The package SHALL ship `jira-cli` beside `jira-rest-mcp`, exposing offline top-level/command help, a progressive catalog requiring `--openapi-url`, allowlisted GET/download commands and the startup-gated `assign-self ISSUE` command; the latter operations SHALL NOT require or load an OpenAPI source. MCP SHALL expose one lean `jira_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration, including the write gate and an optional pinned OpenAPI snapshot supplied only to schema-consuming commands. It SHALL separately expose the daemon-only, object-schema `jira_jql_watch` tool; native CLI arguments SHALL NOT add watch controls. The pinned download-directory capability SHALL transfer to subprocesses without reopening its pathname. Cancellation SHALL request bounded cooperative cleanup before forced termination; owned partial cleanup SHALL preserve known replacements.
+The package SHALL ship `jira-cli` beside `jira-rest-mcp`, exposing offline top-level/command help, a progressive catalog requiring `--openapi-url`, allowlisted GET/download commands and the startup-gated `assign-self ISSUE` command; the latter operations SHALL NOT require or load an OpenAPI source. In direct mode MCP SHALL expose one lean `jira_command` args-only wrapper invoking its trusted companion with real process streams/status and immutable startup configuration, including the write gate and an optional pinned OpenAPI snapshot supplied only to schema-consuming commands; codemode follows CMD-017. It SHALL separately expose the daemon-only, object-schema `jira_jql_watch` tool in both modes; native CLI arguments SHALL NOT add watch controls. The pinned download-directory capability SHALL transfer to subprocesses without reopening its pathname. Cancellation SHALL request bounded cooperative cleanup before forced termination; owned partial cleanup SHALL preserve known replacements.
 
 #### Scenario: (JIRA-006-a) CLI and MCP command interfaces
 - **WHEN** clients use native top-level/command help without a source URL, then use a configured catalog or the MCP command adapter

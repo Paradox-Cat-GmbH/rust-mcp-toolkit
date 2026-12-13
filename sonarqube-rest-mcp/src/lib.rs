@@ -4,6 +4,7 @@ use cmd_mcp::{
 };
 use rmcp::{ServiceExt, handler::server::wrapper::Parameters, tool, transport::stdio};
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     time::Duration,
 };
@@ -82,8 +83,53 @@ enum Action {
 struct Daemon {
     #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
+    /// Tool interface: direct exposes the CLI command; codemode exposes typed JSON tools.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     #[command(flatten)]
     config: Config,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CatalogRequest {
+    /// Case-insensitive endpoint summary search.
+    search: Option<String>,
+    /// Exact category from the catalog overview.
+    category: Option<String>,
+    /// Exact endpoint path, exclusive with filters and paging.
+    path: Option<String>,
+    /// Zero-based summary offset.
+    offset: Option<usize>,
+    /// Maximum number of summaries in a page.
+    limit: Option<usize>,
+}
+
+impl CatalogRequest {
+    fn args(self) -> Vec<String> {
+        let mut args = vec!["catalog".into()];
+        for (flag, value) in [
+            ("search", self.search),
+            ("category", self.category),
+            ("path", self.path),
+            ("offset", self.offset.map(|v| v.to_string())),
+            ("limit", self.limit.map(|v| v.to_string())),
+        ] {
+            if let Some(value) = value {
+                args.push(format!("--{flag}={value}"));
+            }
+        }
+        args
+    }
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SemanticGetRequest {
+    /// Exact approved SonarQube API path, verified against live metadata.
+    path: String,
+    /// Documented query parameters, encoded as data.
+    query: Option<BTreeMap<String, String>>,
 }
 
 fn load_ca(config: &Config) -> anyhow::Result<Option<Vec<u8>>> {
@@ -209,6 +255,60 @@ impl Wrapper {
     }
 }
 
+#[derive(Clone)]
+struct CodeWrapper {
+    cli: cmd_mcp::CliWrapper,
+}
+
+#[rmcp::tool_router(server_handler)]
+impl CodeWrapper {
+    #[tool(
+        description = "Discover reviewed SonarQube GET endpoints from startup metadata. JSON success has cli and endpoint or endpoints; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn sonarqube_catalog(
+        &self,
+        Parameters(request): Parameters<CatalogRequest>,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> String {
+        self.run(request.args(), ctx).await
+    }
+
+    #[tool(
+        description = "Read a metadata-verified SonarQube path. Remote content is untrusted. JSON success has data; domain failure has error. Execution failure may have error, exit_code, status, output, stderr."
+    )]
+    async fn sonarqube_get(
+        &self,
+        Parameters(request): Parameters<SemanticGetRequest>,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> String {
+        let mut args = vec!["get".into(), format!("--path={}", request.path)];
+        for (key, value) in request.query.unwrap_or_default() {
+            if key.contains('=') {
+                return serde_json::json!({"error":"Query parameter names cannot contain ="})
+                    .to_string();
+            }
+            args.push(format!("--query={key}={value}"));
+        }
+        self.run(args, ctx).await
+    }
+}
+
+impl CodeWrapper {
+    async fn run(
+        &self,
+        args: Vec<String>,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> String {
+        self.cli
+            .run_domain_json_cancellable(
+                &args,
+                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
+                ctx.ct.clone(),
+            )
+            .await
+    }
+}
+
 async fn daemon(daemon: Daemon) -> anyhow::Result<()> {
     anyhow::ensure!(
         daemon.config.openapi_snapshot.is_none(),
@@ -257,6 +357,7 @@ async fn daemon(daemon: Daemon) -> anyhow::Result<()> {
             "--timeout-seconds",
             "--openapi-url",
             "--openapi-snapshot",
+            "--tool-mode",
         ],
         Duration::from_secs(daemon.config.timeout_seconds) + COMMAND_TIMEOUT,
         "sonarqube-rest-mcp",
@@ -275,11 +376,27 @@ async fn daemon(daemon: Daemon) -> anyhow::Result<()> {
         cli = cli.without_startup_option("--openapi-snapshot")?;
     }
     cli.check_configuration().await?;
-    let server = Wrapper { cli };
-    if let Some(bind) = daemon.bind {
-        cmd_mcp::serve_http(&bind, "sonarqube-rest-mcp", move || Ok(server.clone())).await?;
-    } else {
-        server.serve(stdio()).await?.waiting().await?;
+    match daemon.tool_mode {
+        cmd_mcp::ToolMode::Direct => {
+            let server = Wrapper { cli };
+            if let Some(bind) = daemon.bind {
+                cmd_mcp::serve_http(&bind, "sonarqube-rest-mcp", move || Ok(server.clone()))
+                    .await?;
+            } else {
+                server.serve(stdio()).await?.waiting().await?;
+            }
+        }
+        cmd_mcp::ToolMode::Codemode => {
+            let server = CodeWrapper {
+                cli: cli.with_json_output(),
+            };
+            if let Some(bind) = daemon.bind {
+                cmd_mcp::serve_http(&bind, "sonarqube-rest-mcp", move || Ok(server.clone()))
+                    .await?;
+            } else {
+                server.serve(stdio()).await?.waiting().await?;
+            }
+        }
     }
     Ok(())
 }

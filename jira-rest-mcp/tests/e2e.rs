@@ -685,6 +685,229 @@ impl Fixture {
     }
 }
 
+async fn semantic_call(client: &Client, name: &str, args: Value) -> Value {
+    let result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new(name.to_owned())
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
+}
+
+// Requirement: (JIRA-001) | specs/jira/spec.md#requirement-jira-001-fixed-origin-get
+// Typed calls preserve read-only policy and encoding.
+// Scenario: (JIRA-001-e) | specs/jira/spec.md#scenario-strict-read-only-execution-policy
+// Unknown routes are rejected before contacting Jira.
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-a) | specs/cmd/spec.md#scenario-startup-tool-mode-selection-and-validation
+// Startup accepts direct or codemode, defaults to direct, documents both in help, and rejects unsupported values.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
+// Proves: Jira mode-specific tools expose typed JSON and downloads while retaining read and write policies.
+// Flow: launch each mode against TLS, inspect tools, invoke fixture operations, and reject requests outside startup policy.
+#[tokio::test]
+async fn semantic_tool_mode_and_policies() {
+    let help = tokio::process::Command::new(env!("CARGO_BIN_EXE_jira-rest-mcp"))
+        .arg("--help")
+        .output()
+        .await
+        .unwrap();
+    assert!(help.status.success() && process_text(&help).contains("--tool-mode"));
+    let invalid = tokio::process::Command::new(env!("CARGO_BIN_EXE_jira-rest-mcp"))
+        .args(["--tool-mode", "invalid"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!invalid.status.success());
+    let fixture = Fixture::start().await;
+    for (mode, write) in [
+        (None, false),
+        (Some("direct"), false),
+        (Some("codemode"), false),
+        (Some("codemode"), true),
+    ] {
+        let mut command = fixture.command(true);
+        if let Some(mode) = mode {
+            command.args(["--tool-mode", mode]);
+        }
+        if write {
+            command.arg("--write");
+        }
+        let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+        let tools = client.peer().list_all_tools().await.unwrap();
+        let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        if mode != Some("codemode") {
+            assert_eq!(names, ["jira_command", "jira_jql_watch"]);
+            assert_eq!(
+                call(&client, "jira_catalog", json!({})).await["cli"]["tool"],
+                "jira_command"
+            );
+            assert!(
+                call(
+                    &client,
+                    "jira_get",
+                    json!({"path":"/rest/api/2/issue/TEST-123"})
+                )
+                .await["data"]
+                    .is_object()
+            );
+            continue;
+        }
+        let mut expected = vec![
+            "jira_catalog",
+            "jira_download_attachment",
+            "jira_get",
+            "jira_jql_watch",
+        ];
+        if write {
+            expected.push("jira_assign_self");
+            expected.sort();
+        }
+        assert_eq!(names, expected);
+        for (name, keys) in [
+            ("jira_catalog", &["cli", "endpoint_count", "error"][..]),
+            ("jira_get", &["data", "error"][..]),
+            (
+                "jira_download_attachment",
+                &["filename", "path", "bytes", "error"][..],
+            ),
+            (
+                "jira_jql_watch",
+                &["watch_id", "state", "matches", "plain text"][..],
+            ),
+        ] {
+            let description = tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap();
+            for key in keys {
+                assert!(description.contains(key), "{description}");
+            }
+        }
+        if write {
+            let description = tools
+                .iter()
+                .find(|t| t.name == "jira_assign_self")
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap();
+            for key in ["issue", "accepted", "message", "error"] {
+                assert!(description.contains(key));
+            }
+        }
+        for name in if write {
+            vec!["jira_command"]
+        } else {
+            vec!["jira_command", "jira_assign_self"]
+        } {
+            let result = client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new(name).with_arguments(
+                        json!({"issue":"TEST-123","args":[]})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ),
+                )
+                .await;
+            assert!(result.is_err() || result.unwrap().is_error == Some(true));
+        }
+        let catalog = semantic_call(&client, "jira_catalog", json!({"limit":1})).await;
+        assert!(
+            catalog.is_object() && catalog.get("error").is_none(),
+            "{catalog}"
+        );
+        let catalog = semantic_call(&client, "jira_catalog", json!({})).await;
+        assert!(catalog["cli"].get("tool").is_none());
+        assert_eq!(
+            catalog["cli"]["codemode_tools"],
+            json!({"catalog":"jira_catalog", "get":"jira_get", "download_attachment":"jira_download_attachment"})
+        );
+        assert!(!catalog.to_string().contains("jira_command"));
+        let result = semantic_call(
+            &client,
+            "jira_get",
+            json!({"path":"/rest/api/2/issue/TEST-123","query":{"fields":"summary"}}),
+        )
+        .await;
+        assert_eq!(result["data"]["key"], "TEST-123");
+        let before = fixture.requests.lock().unwrap().len();
+        let denied = semantic_call(
+            &client,
+            "jira_get",
+            json!({"path":"/rest/api/2/issue/TEST-123/assignee"}),
+        )
+        .await;
+        assert!(denied["error"].is_string(), "{denied}");
+        assert!(denied.get("output").is_none());
+        assert_eq!(fixture.requests.lock().unwrap().len(), before);
+        let bad = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("jira_get").with_arguments(
+                    json!({"path":"/rest/api/2/issue/TEST-123","extra":true})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await;
+        assert!(bad.is_err() || bad.unwrap().is_error == Some(true));
+        let download = semantic_call(
+            &client,
+            "jira_download_attachment",
+            json!({"attachment_id":"1","save_as":if write {"second.bin"} else {"first.bin"}}),
+        )
+        .await;
+        assert_eq!(download["bytes"], 4, "{download}");
+        assert!(download["filename"].is_string() && download["path"].is_string());
+        let failed_download = semantic_call(
+            &client,
+            "jira_download_attachment",
+            json!({"attachment_id":"1","save_as":"../escape"}),
+        )
+        .await;
+        assert!(failed_download["error"].is_string(), "{failed_download}");
+        assert!(failed_download.get("output").is_none());
+        if write {
+            let assigned =
+                semantic_call(&client, "jira_assign_self", json!({"issue":"TEST-123"})).await;
+            assert_eq!(assigned["accepted"], true, "{assigned}");
+            assert_eq!(assigned["issue"], "TEST-123");
+            assert!(assigned["message"].is_string());
+            let failed =
+                semantic_call(&client, "jira_assign_self", json!({"issue":"../bad"})).await;
+            assert!(failed["error"].is_string(), "{failed}");
+            assert!(failed.get("output").is_none());
+        }
+        let watch = semantic_call(
+            &client,
+            "jira_jql_watch",
+            json!({"action":"create","jql":"project = TEST"}),
+        )
+        .await;
+        assert!(watch["watch_id"].is_string() && watch["state"].is_string());
+        assert!(watch["matches"].is_array());
+        let cancelled = semantic_call(
+            &client,
+            "jira_jql_watch",
+            json!({"action":"cancel","watch_id":watch["watch_id"]}),
+        )
+        .await;
+        assert_eq!(cancelled["state"], "cancelled");
+    }
+}
+
 fn git_at(root: &Path, args: &[&str]) {
     let output = git_fixture::git_command(root).args(args).output().unwrap();
     assert!(
@@ -3901,6 +4124,10 @@ async fn startup_rejections() {
 // The production Jira server serves /mcp.
 // Scenario: (TRANS-002-a) | specs/transport/spec.md#scenario-clients-connect-to-mcp-and-get-private-sessions
 // Two clients drive distinct shared-transport sessions.
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
 // Proves: HTTP returns complete results and removed tools cannot be invoked.
 // Flow: connect two clients, request data and catalog, reject removed tools, assert one remote request, close and stop server.
 #[tokio::test]
@@ -3951,6 +4178,76 @@ async fn http_complete_results() {
     first.close().await.unwrap();
     second.close().await.unwrap();
     child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    let mut child = f
+        .command(true)
+        .args(["--bind", &addr.to_string(), "--tool-mode", "codemode"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let url = format!("http://{addr}/mcp");
+    let mut client = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match ().serve(StreamableHttpClientTransport::from_uri(url.clone())).await {
+                Ok(client) => break client,
+                Err(_) => {
+                    assert!(child.try_wait().unwrap().is_none());
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Code Mode HTTP server started");
+    let mut names: Vec<_> = client
+        .peer()
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "jira_catalog",
+            "jira_download_attachment",
+            "jira_get",
+            "jira_jql_watch"
+        ]
+    );
+    for tool in ["jira_command", "jira_assign_self"] {
+        let rejected = client
+            .peer()
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(serde_json::Map::new()))
+            .await;
+        assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
+    }
+    assert!(semantic_call(&client, "jira_catalog", json!({})).await["endpoint_count"].is_number());
+    assert!(
+        semantic_call(
+            &client,
+            "jira_get",
+            json!({"path":"/rest/api/2/mypermissions"})
+        )
+        .await["data"]
+            .is_object()
+    );
+    assert!(
+        semantic_call(
+            &client,
+            "jira_get",
+            json!({"path":"/rest/api/2/issue/TEST-123/assignee"})
+        )
+        .await["error"]
+            .is_string()
+    );
+    client.close().await.unwrap();
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
 }
 
 // Requirement: (JIRA-006) | specs/jira/spec.md#requirement-jira-006-cli-frontends

@@ -1,5 +1,5 @@
 //! Confined native attachment staging and private, sanitized command output.
-use cmd_mcp::{CmdResult, run_cmd_bounded, serialize_bounded};
+use cmd_mcp::{CmdResult, run_cmd_bounded};
 use git_support::RepoIdentity;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -371,14 +371,14 @@ pub(super) async fn run_attachment_write(
     prepared: &PreparedAttachmentUpload,
     tool: &str,
     timeout: Duration,
-) -> String {
+) -> CmdResult {
     const WARNING: &str = "The issue or pull request may already have been created or updated, and some attachments may have uploaded. Inspect GitHub before retrying; do not retry blindly. Requires native gh --attach support (gh 2.99.0+), authenticated via gh auth login or GH_TOKEN/GITHUB_TOKEN/GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN.";
     let output = match run_cmd_bounded(cmd, tool, timeout, 64 * 1024).await {
         Ok(output) => output,
         Err(error) => {
             let detail = sanitized_upload_failure_detail(&error, "", &prepared.staged_paths)
                 .unwrap_or_default();
-            return serialize_bounded(CmdResult::err(format!("{detail}; {WARNING}")));
+            return CmdResult::err(format!("{detail}; {WARNING}"));
         }
     };
     if !output.success || output.stdout_overflow || output.stderr_overflow {
@@ -394,13 +394,13 @@ pub(super) async fn run_attachment_write(
         {
             result.output = vec![stdout];
         }
-        return serialize_bounded(result);
+        return result;
     }
     let stdout = sanitized_upload_failure_detail("", &output.stdout, &prepared.staged_paths)
         .unwrap_or_default();
     let stderr = sanitized_upload_failure_detail(&output.stderr, "", &prepared.staged_paths)
         .unwrap_or_default();
-    serialize_bounded(CmdResult {
+    CmdResult {
         output: if stdout.is_empty() {
             vec![]
         } else {
@@ -413,5 +413,5 @@ pub(super) async fn run_attachment_write(
         },
         exit_code: Some(0),
         ..CmdResult::default()
-    })
+    }
 }

@@ -23,6 +23,9 @@ const TIMEOUT_ENV: &str = "RUST_MCP_ANDROID_TIMEOUT_SECONDS";
 #[derive(Parser)]
 #[command(about = "MCP adapter for android-cli")]
 struct Daemon {
+    /// Tool presentation: direct human-readable text or codemode JSON.
+    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
+    tool_mode: cmd_mcp::ToolMode,
     #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
     bind: Option<String>,
     #[arg(long, default_value_t = COMMAND_TIMEOUT.as_secs(), value_parser = parse_timeout_seconds)]
@@ -32,6 +35,7 @@ struct Daemon {
 #[derive(Clone)]
 struct Server {
     cli: CliWrapper,
+    tool_mode: cmd_mcp::ToolMode,
 }
 
 #[rmcp::tool_router(server_handler)]
@@ -45,7 +49,8 @@ impl Server {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> String {
         self.cli
-            .run_cancellable(
+            .run_cancellable_for_mode(
+                self.tool_mode,
                 &request.args,
                 cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
                 ctx.ct.clone(),
@@ -66,12 +71,15 @@ pub async fn serve() -> anyhow::Result<()> {
     let cli = CliWrapper::new(
         "android-cli",
         vec![],
-        vec![],
+        vec!["--tool-mode"],
         Duration::from_secs(daemon.timeout_seconds),
         "android-mcp",
     )?
     .with_environment(TIMEOUT_ENV, &daemon.timeout_seconds.to_string());
-    let server = Server { cli };
+    let server = Server {
+        cli,
+        tool_mode: daemon.tool_mode,
+    };
     if let Some(bind) = daemon.bind {
         serve_http(&bind, "android-mcp", move || Ok(server.clone())).await?;
     } else {

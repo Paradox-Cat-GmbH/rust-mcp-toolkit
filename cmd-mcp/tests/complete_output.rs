@@ -2,7 +2,11 @@
 #![cfg(unix)]
 #[path = "support/command_response.rs"]
 mod command_response;
-use cmd_mcp::{CmdResult, OUTPUT_LIMIT, run_cmd, serialize_execution};
+use cmd_mcp::{
+    CliWrapper, CmdResult, OUTPUT_LIMIT, ToolMode, run_cmd, serialize_execution,
+    serialize_execution_for_mode, serialize_json_value,
+};
+use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -135,4 +139,95 @@ async fn timeout_includes_partial_text() {
     assert!(result.error.unwrap().contains("incomplete"));
     assert_eq!(result.output.concat(), "partial");
     assert_eq!(result.stderr.concat(), "diagnostic");
+}
+
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
+// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
+// Proves: wrapper and domain output use JSON appropriately while direct output remains unchanged.
+// Flow: run a real child with both presentations and assert JSON pass-through and failure envelopes.
+#[tokio::test]
+async fn wrapper_mode_and_domain_json_responses() {
+    let wrapper = CliWrapper::from_executable(
+        Path::new("/bin/sh"),
+        Vec::new(),
+        Vec::new(),
+        Duration::from_secs(5),
+        "test",
+    )
+    .unwrap();
+    let json_wrapper = wrapper.clone().with_json_output();
+    let token = || tokio_util::sync::CancellationToken::new();
+    let args = vec![
+        "-c".into(),
+        "printf '%s' \"$RUST_MCP_OUTPUT_FORMAT\"".into(),
+    ];
+    let result = wrapper
+        .run_cancellable_for_mode(ToolMode::Direct, &args, None, token())
+        .await;
+    assert_eq!(result, "exit_code: 0");
+    let result = json_wrapper
+        .run_cancellable_for_mode(ToolMode::Codemode, &args, None, token())
+        .await;
+    let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(value["exit_code"], 0);
+    assert_eq!(value["output"][0], "json");
+
+    for (script, direct) in [
+        ("printf '{\"value\":1}'", true),
+        ("printf 'not json'", false),
+        ("printf '{\"value\":1}'; printf warning >&2", false),
+        ("printf '{\"value\":1}'; exit 2", false),
+    ] {
+        let args = vec!["-c".into(), script.into()];
+        let result = json_wrapper
+            .run_domain_json_cancellable(&args, None, token())
+            .await;
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        if direct {
+            assert_eq!(result, "{\"value\":1}");
+        } else {
+            assert!(value.get("exit_code").is_some());
+            assert!(value.get("output").is_some());
+        }
+    }
+}
+
+// Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
+// Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
+// Scenario: (CMD-017-b) | specs/cmd/spec.md#scenario-native-tool-wrappers-preserve-command-interfaces-and-emit-json-in-codemode
+// External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
+// Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
+// Repository-owned domain servers expose typed operations and preserve authorization in codemode.
+// Proves: JSON escaping overflow produces bounded errors retaining the output tail.
+// Flow: capture large child output and assert bounded JSON errors for both serialization paths.
+#[tokio::test]
+async fn json_escape_overflow_returns_bounded_error_with_tail() {
+    let result = run_cmd(
+        Command::new("sh")
+            .arg("-c")
+            .arg("head -c 34000000 /dev/zero | tr '\\000' '\"'; printf 'λ-tail'"),
+        "test",
+        "fixture",
+        Duration::from_secs(30),
+        None,
+    )
+    .await;
+    assert!(result.is_success());
+    let value = serialize_json_value(&result.output[0]);
+    assert!(value.len() <= OUTPUT_LIMIT);
+    let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
+    assert_eq!(parsed["status"], "output_limit_exceeded");
+    assert!(parsed["output"][0].as_str().unwrap().ends_with("λ-tail\""));
+    drop(parsed);
+    drop(value);
+
+    let value = serialize_execution_for_mode(result, ToolMode::Codemode);
+    assert!(value.len() <= OUTPUT_LIMIT);
+    let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
+    assert_eq!(parsed["status"], "output_limit_exceeded");
+    assert!(parsed["output"][0].as_str().unwrap().ends_with("λ-tail"));
 }
