@@ -2,7 +2,17 @@
 mod option_safety;
 
 const WRITE_COMMANDS: &[&str] = &[
-    "push", "fetch", "commit", "add", "checkout", "switch", "pull", "stash", "rebase", "reset",
+    "push",
+    "fetch",
+    "commit",
+    "add",
+    "checkout",
+    "switch",
+    "pull",
+    "stash",
+    "rebase",
+    "reset",
+    "cherry-pick",
 ];
 
 pub(crate) fn git_command_is_write(command: &str) -> bool {
@@ -230,6 +240,72 @@ pub(crate) fn parse_reset_request(args: &[String]) -> Result<RemoteDefaultBranch
     parse_remote_default_branch_target(&args[1], "reset")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CherryPickRequest<'a> {
+    Start {
+        commit: &'a str,
+        append_source_sha: bool,
+        no_commit: bool,
+    },
+    Continue,
+    Abort,
+}
+
+pub(crate) fn parse_cherry_pick_request(args: &[String]) -> Result<CherryPickRequest<'_>, String> {
+    const USAGE: &str = "Blocked git cherry-pick invocation: use `cherry-pick [-x] [--no-commit|-n] <commit>`, `cherry-pick --continue`, or `cherry-pick --abort`";
+
+    match args {
+        [arg] if arg == "--continue" => return Ok(CherryPickRequest::Continue),
+        [arg] if arg == "--abort" => return Ok(CherryPickRequest::Abort),
+        [] => return Err(USAGE.to_string()),
+        _ => {}
+    }
+
+    let mut append_source_sha = false;
+    let mut no_commit = false;
+    let mut commit: Option<&str> = None;
+
+    for arg in args {
+        match arg.as_str() {
+            "-x" => {
+                if append_source_sha {
+                    return Err(USAGE.to_string());
+                }
+                append_source_sha = true;
+            }
+            "-n" | "--no-commit" => {
+                if no_commit {
+                    return Err(USAGE.to_string());
+                }
+                no_commit = true;
+            }
+            value if value.starts_with('-') => {
+                return Err(USAGE.to_string());
+            }
+            value => {
+                if commit.is_some()
+                    || value.is_empty()
+                    || value.chars().any(char::is_control)
+                    || value.contains("..")
+                {
+                    return Err(USAGE.to_string());
+                }
+                commit = Some(value);
+            }
+        }
+    }
+
+    let Some(commit) = commit else {
+        return Err(USAGE.to_string());
+    };
+
+    Ok(CherryPickRequest::Start {
+        commit,
+        append_source_sha,
+        no_commit,
+    })
+}
+
 pub(crate) fn parse_rebase_request(args: &[String]) -> Result<RebaseRequest<'_>, String> {
     match args {
         [arg] if arg == "--continue" => Ok(RebaseRequest::Continue),
@@ -426,6 +502,10 @@ fn validate_git_command_args<'a>(
 
     if command == "reset" {
         parse_reset_request(args)?;
+    }
+
+    if command == "cherry-pick" {
+        parse_cherry_pick_request(args)?;
     }
 
     if command == "fetch" {

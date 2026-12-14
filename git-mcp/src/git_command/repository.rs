@@ -1,6 +1,7 @@
 use super::{
-    RemoteDirection, checked_preflight_git_stdout, current_branch_name, is_full_object_id,
-    parse_reset_request, read_git_config, require_allowed_remote, run_preflight_git,
+    CherryPickRequest, RemoteDirection, checked_preflight_git_stdout, current_branch_name,
+    is_full_object_id, parse_cherry_pick_request, parse_reset_request, read_git_config,
+    require_allowed_remote, require_fetch_authorized_repository, run_preflight_git,
 };
 use git_support::RepoIdentity;
 use std::path::{Path, PathBuf};
@@ -201,6 +202,26 @@ pub(crate) async fn resolve_remote_default_branch(
     Ok(object_id.to_string())
 }
 
+pub(crate) async fn require_no_unmerged_paths(
+    cwd: Option<&Path>,
+    operation: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let output = checked_preflight_git_stdout(
+        cwd,
+        &["ls-files", "--unmerged"],
+        "inspect unmerged paths",
+        timeout,
+    )
+    .await?;
+    if !output.trim().is_empty() {
+        return Err(format!(
+            "Blocked git {operation}: unmerged paths remain; resolve and stage them first"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn reject_conflicting_operation_during_rebase(
     snapshot: &RebaseStateSnapshot,
     command: &str,
@@ -213,11 +234,29 @@ pub(crate) fn reject_conflicting_operation_during_rebase(
     Ok(())
 }
 
-fn reject_active_git_operation(snapshot: &RebaseStateSnapshot) -> Result<(), String> {
+pub(crate) fn reject_conflicting_operation_during_cherry_pick(
+    snapshot: &RebaseStateSnapshot,
+    command: &str,
+) -> Result<(), String> {
+    let has_cherry_pick = git_state_path_metadata(&snapshot.git_dir.join("CHERRY_PICK_HEAD"))
+        .map_err(|error| format!("Failed to inspect cherry-pick state before {command}: {error}"))?
+        .is_some();
+    if has_cherry_pick {
+        return Err(format!(
+            "Blocked git {command}: a cherry-pick is in progress in this worktree; use cherry-pick --continue or --abort"
+        ));
+    }
+    Ok(())
+}
+
+fn reject_active_git_operation(
+    snapshot: &RebaseStateSnapshot,
+    operation: &str,
+) -> Result<(), String> {
     if snapshot.state.is_some() {
-        return Err(
-            "Blocked git reset: an active rebase is in progress in this worktree".to_string(),
-        );
+        return Err(format!(
+            "Blocked git {operation}: an active rebase is in progress in this worktree"
+        ));
     }
 
     for marker in [
@@ -234,12 +273,12 @@ fn reject_active_git_operation(snapshot: &RebaseStateSnapshot) -> Result<(), Str
     ] {
         let is_present = git_state_path_metadata(&snapshot.git_dir.join(marker))
             .map_err(|error| {
-                format!("Failed to inspect Git operation state before reset: {error}")
+                format!("Failed to inspect Git operation state before {operation}: {error}")
             })?
             .is_some();
         if is_present {
             return Err(format!(
-                "Blocked git reset: an active Git operation is in progress in this worktree ({marker})"
+                "Blocked git {operation}: an active Git operation is in progress in this worktree ({marker})"
             ));
         }
     }
@@ -298,7 +337,7 @@ pub(crate) async fn prepare_reset(
     allowed_repos: &[RepoIdentity],
     timeout: Duration,
 ) -> Result<String, String> {
-    reject_active_git_operation(snapshot)?;
+    reject_active_git_operation(snapshot, "reset")?;
     require_clean_working_tree(cwd, "reset", timeout).await?;
     require_attached_non_default_branch(cwd, "reset", timeout).await?;
 
@@ -316,4 +355,143 @@ pub(crate) async fn prepare_reset(
         resolve_remote_default_branch(cwd, target.remote, target.branch, "reset", timeout).await?;
     require_strict_reset_ancestor(cwd, &base, timeout).await?;
     Ok(base)
+}
+
+pub(crate) enum PreparedCherryPick {
+    Start {
+        commit: String,
+        append_source_sha: bool,
+        no_commit: bool,
+    },
+    Continue,
+    Abort,
+}
+
+async fn resolve_non_merge_commit(
+    cwd: Option<&Path>,
+    commit: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let revision = format!("{commit}^{{commit}}");
+    let output = run_preflight_git(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &revision,
+        ],
+        "resolve cherry-pick commit",
+        timeout,
+    )
+    .await?;
+    if !output.success {
+        return Err(format!(
+            "Blocked git cherry-pick: target is not an available commit: {commit}"
+        ));
+    }
+    let object_id = output.stdout.trim();
+    if !is_full_object_id(object_id) {
+        return Err("Git returned an invalid object ID for the cherry-pick target".to_string());
+    }
+
+    let commit_object = checked_preflight_git_stdout(
+        cwd,
+        &["cat-file", "commit", object_id],
+        "inspect cherry-pick commit object",
+        timeout,
+    )
+    .await?;
+    let parent_count = commit_object
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter(|line| line.starts_with("parent "))
+        .count();
+    if parent_count > 1 {
+        return Err(format!(
+            "Blocked git cherry-pick: merge commits are not supported: {object_id}"
+        ));
+    }
+
+    Ok(object_id.to_string())
+}
+
+pub(crate) async fn prepare_cherry_pick(
+    snapshot: &RebaseStateSnapshot,
+    cwd: Option<&Path>,
+    args: &[String],
+    allowed_repos: &[RepoIdentity],
+    timeout: Duration,
+) -> Result<PreparedCherryPick, String> {
+    match parse_cherry_pick_request(args)? {
+        CherryPickRequest::Start {
+            commit,
+            append_source_sha,
+            no_commit,
+        } => {
+            reject_active_git_operation(snapshot, "cherry-pick")?;
+            require_clean_working_tree(cwd, "cherry-pick", timeout).await?;
+            require_attached_non_default_branch(cwd, "cherry-pick", timeout).await?;
+            require_fetch_authorized_repository(cwd, allowed_repos, timeout, "git cherry-pick")
+                .await?;
+            let resolved = resolve_non_merge_commit(cwd, commit, timeout).await?;
+            Ok(PreparedCherryPick::Start {
+                commit: resolved,
+                append_source_sha,
+                no_commit,
+            })
+        }
+        control @ (CherryPickRequest::Continue | CherryPickRequest::Abort) => {
+            if snapshot.state.is_some() {
+                return Err(
+                    "Blocked git cherry-pick control: an active rebase is in progress in this worktree"
+                        .to_string(),
+                );
+            }
+            let has_cherry_pick_head =
+                git_state_path_metadata(&snapshot.git_dir.join("CHERRY_PICK_HEAD"))
+                    .map_err(|error| {
+                        format!("Failed to inspect cherry-pick state for this worktree: {error}")
+                    })?
+                    .is_some();
+            if !has_cherry_pick_head {
+                return Err(
+                    "Blocked git cherry-pick control: no cherry-pick is in progress in this worktree"
+                        .to_string(),
+                );
+            }
+            let has_sequencer = git_state_path_metadata(&snapshot.git_dir.join("sequencer"))
+                .map_err(|error| {
+                    format!("Failed to inspect sequencer state for this worktree: {error}")
+                })?
+                .is_some();
+            if has_sequencer {
+                return Err(
+                    "Blocked git cherry-pick control: multi-commit sequencer state is not supported; only single-commit cherry-pick is allowed"
+                        .to_string(),
+                );
+            }
+
+            let is_continue = matches!(control, CherryPickRequest::Continue);
+            require_fetch_authorized_repository(
+                cwd,
+                allowed_repos,
+                timeout,
+                if is_continue {
+                    "git cherry-pick --continue"
+                } else {
+                    "git cherry-pick --abort"
+                },
+            )
+            .await?;
+            if is_continue {
+                require_attached_non_default_branch(cwd, "cherry-pick --continue", timeout).await?;
+                require_no_unmerged_paths(cwd, "cherry-pick --continue", timeout).await?;
+                Ok(PreparedCherryPick::Continue)
+            } else {
+                Ok(PreparedCherryPick::Abort)
+            }
+        }
+    }
 }
