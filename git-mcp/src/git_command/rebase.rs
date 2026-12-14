@@ -1,8 +1,8 @@
 use super::{
-    RebaseBackend, RebaseRequest, RebaseStateSnapshot, RemoteDirection,
-    checked_preflight_git_stdout, git_state_path_metadata, is_full_object_id, parse_rebase_request,
-    require_allowed_remote, require_attached_non_default_branch, require_clean_working_tree,
-    require_fetch_authorized_repository, resolve_remote_default_branch,
+    RebaseBackend, RebaseRequest, RebaseStateSnapshot, RemoteDirection, git_state_path_metadata,
+    is_full_object_id, parse_rebase_request, require_allowed_remote,
+    require_attached_non_default_branch, require_clean_working_tree,
+    require_fetch_authorized_repository, require_no_unmerged_paths, resolve_remote_default_branch,
 };
 use git_support::RepoIdentity;
 use std::io::Read;
@@ -50,23 +50,6 @@ fn require_non_default_original_rebase_branch(state_dir: &Path) -> Result<(), St
     if matches!(branch.as_str(), "main" | "master") {
         return Err(
             "Blocked git rebase --continue: main and master are protected default branches"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-async fn require_no_unmerged_paths(cwd: Option<&Path>, timeout: Duration) -> Result<(), String> {
-    let output = checked_preflight_git_stdout(
-        cwd,
-        &["ls-files", "--unmerged"],
-        "inspect unmerged paths",
-        timeout,
-    )
-    .await?;
-    if !output.trim().is_empty() {
-        return Err(
-            "Blocked git rebase --continue: unmerged paths remain; resolve and stage them first"
                 .to_string(),
         );
     }
@@ -314,7 +297,7 @@ pub(crate) async fn prepare_rebase(
             if is_continue {
                 require_supported_rebase_continue_state(state_dir, *backend)?;
                 require_non_default_original_rebase_branch(state_dir)?;
-                require_no_unmerged_paths(cwd, timeout).await?;
+                require_no_unmerged_paths(cwd, "rebase --continue", timeout).await?;
                 Ok(PreparedRebase::Continue)
             } else {
                 // Abort may recover unsupported todo instructions, but not

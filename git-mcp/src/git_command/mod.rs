@@ -12,12 +12,14 @@ pub(crate) use authorization::{
 pub(crate) use handler::GitServer;
 pub(crate) use rebase::{PreparedRebase, prepare_rebase};
 pub(crate) use repository::{
-    RebaseBackend, RebaseStateSnapshot, git_state_path_metadata, load_rebase_state_snapshot,
-    prepare_reset, reject_conflicting_operation_during_rebase, require_attached_non_default_branch,
-    require_clean_default_branch_for_pull, require_clean_working_tree,
-    resolve_remote_default_branch,
+    PreparedCherryPick, RebaseBackend, RebaseStateSnapshot, git_state_path_metadata,
+    load_rebase_state_snapshot, prepare_cherry_pick, prepare_reset,
+    reject_conflicting_operation_during_cherry_pick, reject_conflicting_operation_during_rebase,
+    require_attached_non_default_branch, require_clean_default_branch_for_pull,
+    require_clean_working_tree, require_no_unmerged_paths, resolve_remote_default_branch,
 };
 pub(crate) use safety::{
-    LeasedPush, RebaseRequest, check_git_safety, git_command_is_write, is_full_object_id,
-    is_safe_configured_remote_name, parse_rebase_request, parse_reset_request,
+    CherryPickRequest, LeasedPush, RebaseRequest, check_git_safety, git_command_is_write,
+    is_full_object_id, is_safe_configured_remote_name, parse_cherry_pick_request,
+    parse_rebase_request, parse_reset_request,
 };

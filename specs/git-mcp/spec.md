@@ -8,14 +8,15 @@ The `git-mcp` capability is the MCP server that wraps the `git` CLI for AI
 assistant use. It exposes one tool, `git_command`, which is read-only by
 default and gains a constrained write/network subset when the server is started
 with `--write` and a non-empty `--allow-repo` list: exact main/master branch
-setup, allowlisted remote rebase, exact mixed reset to an ancestor remote
+setup, allowlisted remote rebase, constrained single-commit `cherry-pick`,
+exact mixed reset to an ancestor remote
 default branch for rebuilding a task branch, explicit same-branch full-SHA
 leased push, branch creation, `add`, `commit`, allowlisted `fetch`/`push` to
-configured remotes, and constrained `stash push`/`apply`. Local `add` and
-`commit`, rebase controls, and conflict staging require a Fetch-authorized
-configured remote for the repository. Continuation accepts only supported
-merge-backend pick/replay state. Destructive commands and arguments remain
-blocked in every mode.
+configured remotes, and constrained `stash push`/`apply`. Local `add`,
+`commit`, `cherry-pick`, rebase controls, and conflict staging require a
+Fetch-authorized configured remote for the repository. Continuation accepts
+only supported merge-backend pick/replay state. Destructive commands and
+arguments remain blocked in every mode.
 
 Read-only branch inspection rejects branch-mutation options, output-file
 redirection, and external pager selection. Allowed `diff`, `log`, and `show`
@@ -39,6 +40,7 @@ without changing repository configuration.
 | [GITMCP-008 Constrained remote rebase](#requirement-gitmcp-008-constrained-remote-rebase) | 17 |
 | [GITMCP-009 Explicit expected-lease push](#requirement-gitmcp-009-explicit-expected-lease-push) | 5 |
 | [GITMCP-010 Safe task-branch rebuild](#requirement-gitmcp-010-safe-task-branch-rebuild) | 2 |
+| [GITMCP-011 Constrained single-commit cherry-pick](#requirement-gitmcp-011-constrained-single-commit-cherry-pick) | 5 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -156,7 +158,7 @@ argument (`-e`, `-f`, `-A`, `-B`, `-C`, and `-m`).
 
 ### Requirement: GITMCP-002 Write operations and the allow-repo transfer gate
 Write commands (`push`, `fetch`, `commit`, `add`, `checkout`, `switch`, `pull`,
-`stash`, `rebase`, `reset`) are blocked unless the server was started with `--write`,
+`stash`, `rebase`, `reset`, `cherry-pick`) are blocked unless the server was started with `--write`,
 and every write additionally requires a non-empty `--allow-repo` list. For `push` and
 `fetch`, the target MUST be one configured remote name — raw URL targets and
 `git@`-style targets are blocked, `push --repo` is blocked, multi-remote
@@ -192,15 +194,15 @@ inject remote configuration; authorization and execution MUST use the same
 request-selected working directory under the sanitized Git environment. A
 remote URL that cannot be parsed into an explicit host identity SHALL be
 rejected with a generic identity error that does not echo the raw URL or
-embedded credentials. Ordinary non-transfer writes other than `add` and
-`commit` are authorized against the configured `origin` remote. Local `add` and
-`commit`, rebase
-`--continue`/`--abort`, and `add` during an active rebase require
+embedded credentials. Ordinary non-transfer writes other than `add`,
+`commit`, and `cherry-pick` are authorized against the configured `origin` remote. Local `add` and
+`commit`, `cherry-pick` start and `--continue`/`--abort`, rebase
+`--continue`/`--abort`, and `add` during an active rebase or cherry-pick require
 repository-scoped identity authorization: at least one configured remote's
 Fetch identity MUST match `--allow-repo`, but the remote need not be `origin`.
 A rebase or reset start instead authorizes its explicitly selected remote. A
   non-empty allow-list alone is insufficient; no configured or authorized remote
-  blocks the local write or rebase control. A `pull --ff-only` validates the
+  blocks the local write, cherry-pick, or rebase control. A `pull --ff-only` validates the
   actual default branch's configured remote. Without a non-empty allow-list,
   every write is blocked before git runs.
 
@@ -802,3 +804,64 @@ to that same branch as required by GITMCP-009.
 - **THEN** each request is blocked before native Git changes local/remote refs, index, or tracked/untracked files
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs), [`prepare_reset`](../../git-mcp/src/git_command/repository.rs), [`reject_active_git_operation`](../../git-mcp/src/git_command/repository.rs)
 - **Tests:** [`real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites`](../../git-mcp/tests/e2e_rebase_lease.rs)
+
+### Requirement: GITMCP-011 Constrained single-commit cherry-pick
+In write mode, `cherry-pick` MUST accept only:
+- Start: `cherry-pick [-x] [--no-commit|-n] <commit>` with at most one `-x`, at
+  most one `-n`/`--no-commit`, and exactly one non-option `<commit>` revision
+  containing no control characters and no `..` range syntax.
+- Controls: exact `cherry-pick --continue` or `cherry-pick --abort`.
+
+Every other flag or argument form (including multiple commits, ranges, `--`,
+`-m`/`--mainline`, `--edit`, `--gpg-sign`/`-S`, `--strategy*`/`-X`, `--ff`,
+`--allow-empty*`, `--skip`, and `--quit`) MUST be rejected before Git runs.
+Starting a cherry-pick requires a clean working directory (including untracked
+files), an attached branch other than `main` or `master`, no active Git
+operation (`rebase`, `merge`, `cherry-pick`, `revert`, `bisect`, `sequencer`,
+or `rebase-apply/applying`), and repository-scoped Fetch authorization. The
+target `<commit>` MUST resolve via `rev-parse --verify --quiet --end-of-options
+<rev>^{commit}` to a full 40- or 64-hex commit ID with at most one parent
+(merge commits MUST be rejected). Native `git cherry-pick` MUST run under the
+sanitized `GIT_*` environment with `-c core.hooksPath=/dev/null`,
+`-c commit.gpgSign=false`, and `GIT_EDITOR=true`; starts MUST pass
+`--strategy=ort`, `--no-gpg-sign`, optional `-x`/`--no-commit`, and the
+resolved full commit ID.
+
+`cherry-pick --continue` and `cherry-pick --abort` require repository-scoped
+Fetch authorization, no active rebase, an active `CHERRY_PICK_HEAD`, and no
+multi-commit `sequencer` directory. `--continue` additionally requires an
+attached non-`main`/`master` branch and zero unmerged index paths. While
+`CHERRY_PICK_HEAD` is present, `add` and `cherry-pick --continue`/`--abort`
+remain available, while conflicting write commands (`push`, `commit`,
+`checkout`, `switch`, `pull`, `rebase`, `reset`, and starting another
+`cherry-pick`) MUST be blocked.
+
+#### Scenario: (GITMCP-011-a) Clean single-commit cherry-pick applies with optional -x and --no-commit
+- **WHEN** an authorized `--write` server receives `cherry-pick <commit>`, `cherry-pick -x <commit>`, or `cherry-pick --no-commit <commit>` on a clean attached non-default branch
+- **THEN** the single non-merge commit is applied via `--strategy=ort` without running hooks or an editor, `-x` appends the source commit provenance line, and `--no-commit` stages the changes without creating a commit
+- **Implementation:** [`parse_cherry_pick_request`](../../git-mcp/src/git_command/safety.rs), [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-011-b) Conflicting cherry-pick resolves via add and cherry-pick --continue
+- **WHEN** a single-commit cherry-pick stops on a conflict, the caller resolves the file, stages it with `add`, and invokes `cherry-pick --continue`
+- **THEN** `--continue` is blocked while unmerged paths remain, and after staging it completes the cherry-pick non-interactively without invoking configured Git hooks
+- **Implementation:** [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`require_no_unmerged_paths`](../../git-mcp/src/git_command/repository.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-011-c) Active cherry-pick can be aborted cleanly
+- **WHEN** a single-commit cherry-pick stops on a conflict and the caller invokes `cherry-pick --abort`
+- **THEN** `CHERRY_PICK_HEAD` is cleared and the branch, index, and working tree are restored to their pre-pick state
+- **Implementation:** [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-011-d) Active cherry-pick blocks conflicting commands
+- **WHEN** `CHERRY_PICK_HEAD` is active in the worktree and the caller invokes `push`, `commit`, `checkout`, `switch`, `pull`, `rebase`, `reset`, or another `cherry-pick <commit>`
+- **THEN** every conflicting command is rejected before mutating the repository while `add` and `cherry-pick --continue`/`--abort` remain allowed
+- **Implementation:** [`reject_conflicting_operation_during_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`prepare_reset`](../../git-mcp/src/git_command/repository.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-011-e) Unsafe cherry-pick arguments, targets, and states are rejected
+- **WHEN** a cherry-pick request lacks `--write` or Fetch authorization, uses unsupported flags, multiple commits, ranges, or a merge commit, runs from `main`/`master`, detached HEAD, a dirty tree, or another active operation, or invokes `--continue`/`--abort` without `CHERRY_PICK_HEAD` or with `sequencer` state present
+- **THEN** the invocation is blocked before native Git mutates refs, index, or working tree
+- **Implementation:** [`parse_cherry_pick_request`](../../git-mcp/src/git_command/safety.rs), [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`reject_active_git_operation`](../../git-mcp/src/git_command/repository.rs)
+- **Tests:** none

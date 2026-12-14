@@ -1,8 +1,10 @@
 use super::authorization::sanitize_git_environment;
 use super::{
-    LeasedPush, PreparedRebase, RemoteDirection, check_configured_push_refspecs, check_git_safety,
-    effective_transfer_remote, git_command_is_write, load_rebase_state_snapshot, prepare_rebase,
-    prepare_reset, reject_conflicting_operation_during_rebase, require_allowed_remote,
+    LeasedPush, PreparedCherryPick, PreparedRebase, RemoteDirection,
+    check_configured_push_refspecs, check_git_safety, effective_transfer_remote,
+    git_command_is_write, load_rebase_state_snapshot, prepare_cherry_pick, prepare_rebase,
+    prepare_reset, reject_conflicting_operation_during_cherry_pick,
+    reject_conflicting_operation_during_rebase, require_allowed_remote,
     require_attached_non_default_branch, require_clean_default_branch_for_pull,
     require_fetch_authorized_repository,
 };
@@ -54,13 +56,13 @@ fn push_remote_mirror_override(remote: &str) -> String {
 pub(crate) struct GitCommandRequest {
     /// The canonical git subcommand to run. Defaults to read-only; `--write` enables only the documented constrained write operations. Configured Git aliases and shorthand write aliases are rejected.
     #[schemars(
-        description = "Canonical Git subcommand. Defaults to read-only operations such as log, blame, diff, show, status, rev-parse, describe, ls-files, grep, and cat-file. Configured Git aliases and shorthand write aliases are rejected. With --write, exact switch/checkout main or master, clean pull --ff-only on main or master, constrained rebase to one allowlisted configured-remote/main or configured-remote/master plus rebase --continue/--abort, exact reset --mixed to an allowlisted remote main/master from a clean attached non-default branch when that cached base is a strict ancestor, an explicit full-SHA same-branch force-with-lease push, branch creation, add, commit, allowlisted fetch/push, and constrained stash push/apply are allowed. Local add and commit require a configured Fetch-authorized remote. Rebase controls also require repository authorization; continue accepts only bounded valid merge-backend pick/p-only state, and never an original main/master branch. Destructive commands and arguments remain blocked."
+        description = "Canonical Git subcommand. Defaults to read-only operations such as log, blame, diff, show, status, rev-parse, describe, ls-files, grep, and cat-file. Configured Git aliases and shorthand write aliases are rejected. With --write, exact switch/checkout main or master, clean pull --ff-only on main or master, constrained rebase to one allowlisted configured-remote/main or configured-remote/master plus rebase --continue/--abort, constrained single-commit cherry-pick ([-x] [--no-commit|-n] <commit>, --continue, --abort), exact reset --mixed to an allowlisted remote main/master from a clean attached non-default branch when that cached base is a strict ancestor, an explicit full-SHA same-branch force-with-lease push, branch creation, add, commit, allowlisted fetch/push, and constrained stash push/apply are allowed. Local add, commit, cherry-pick, and rebase controls require a configured Fetch-authorized remote. Rebase continue accepts only bounded valid merge-backend pick/p-only state, and never an original main/master branch. Destructive commands and arguments remain blocked."
     )]
     pub(crate) command: String,
 
-    /// Additional arguments to pass to the git subcommand. Rebase accepts only a configured-remote/main or configured-remote/master target, --continue, or --abort. Reset accepts only --mixed with a configured remote main/master target. Forced push accepts only an explicit full expected SHA lease to the current branch; push/fetch targets must be configured remote names authorized by --allow-repo.
+    /// Additional arguments to pass to the git subcommand. Rebase accepts only a configured-remote/main or configured-remote/master target, --continue, or --abort. Cherry-pick accepts only [-x] [--no-commit|-n] <commit>, --continue, or --abort. Reset accepts only --mixed with a configured remote main/master target. Forced push accepts only an explicit full expected SHA lease to the current branch; push/fetch targets must be configured remote names authorized by --allow-repo.
     #[schemars(
-        description = "Additional arguments to pass to the git subcommand, e.g. ['--oneline', '--all', 'HEAD~5..main']. In write mode, rebase accepts exactly one configured-remote/main or configured-remote/master target, --continue, or --abort. Reset accepts exactly --mixed and one configured remote main/master target; the branch must be clean, attached, non-default, and the cached base a strict ancestor of HEAD. Reset is refused during rebase, merge, cherry-pick, revert, bisect, sequencer, or Git-am operations. Local add/commit, active-rebase add/continue/abort, and rebase start require the appropriate configured Fetch-authorized remote. Continue accepts only bounded valid merge-backend todo/done/backup state containing pick/p instructions and rejects unsupported persisted state; apply-backend continuation is blocked, but authorized abort remains available. Push/fetch authorize their configured remote URLs against --allow-repo; raw URL and multi-remote fetch targets are blocked. Fetch accepts no arguments or one configured remote name; fetch options and refspecs are blocked. Ordinary push options are limited to -u/--set-upstream, --no-verify, and --; the first positional value after -- is still the authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured remote.<remote>.push force/delete refspec defaults. Forced push additionally permits only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch>; all other force forms are blocked."
+        description = "Additional arguments to pass to the git subcommand, e.g. ['--oneline', '--all', 'HEAD~5..main']. In write mode, rebase accepts exactly one configured-remote/main or configured-remote/master target, --continue, or --abort. Cherry-pick accepts only single non-merge commits as [-x] [--no-commit|-n] <commit> on a clean attached non-default branch, or --continue/--abort for an active single-commit cherry-pick. Reset accepts exactly --mixed and one configured remote main/master target; the branch must be clean, attached, non-default, and the cached base a strict ancestor of HEAD. Reset and cherry-pick start are refused during rebase, merge, cherry-pick, revert, bisect, sequencer, or Git-am operations. Local add/commit, cherry-pick, active-rebase add/continue/abort, and rebase start require the appropriate configured Fetch-authorized remote. Continue accepts only bounded valid merge-backend todo/done/backup state containing pick/p instructions and rejects unsupported persisted state; apply-backend continuation is blocked, but authorized abort remains available. Push/fetch authorize their configured remote URLs against --allow-repo; raw URL and multi-remote fetch targets are blocked. Fetch accepts no arguments or one configured remote name; fetch options and refspecs are blocked. Ordinary push options are limited to -u/--set-upstream, --no-verify, and --; the first positional value after -- is still the authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured remote.<remote>.push force/delete refspec defaults. Forced push additionally permits only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch>; all other force forms are blocked."
     )]
     pub(crate) args: Option<Vec<String>>,
 
@@ -84,6 +86,7 @@ struct PreparedOperation {
     cwd: Option<PathBuf>,
     rebase: Option<PreparedRebase>,
     reset: Option<String>,
+    cherry_pick: Option<PreparedCherryPick>,
 }
 
 async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<PreparedOperation, String> {
@@ -91,13 +94,21 @@ async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<Prepared
 
     let needs_rebase_state = matches!(
         input.command,
-        "push" | "commit" | "checkout" | "switch" | "pull" | "rebase" | "reset"
+        "push" | "commit" | "checkout" | "switch" | "pull" | "rebase" | "reset" | "cherry-pick"
     );
     let rebase_state = if needs_rebase_state {
         Some(load_rebase_state_snapshot(validated_cwd.as_deref(), input.timeout).await?)
     } else {
         None
     };
+
+    if matches!(
+        input.command,
+        "push" | "commit" | "checkout" | "switch" | "pull" | "rebase"
+    ) && let Some(state) = rebase_state.as_ref()
+    {
+        reject_conflicting_operation_during_cherry_pick(state, input.command)?;
+    }
 
     let rebase = if input.command == "rebase" {
         let Some(state) = rebase_state.as_ref() else {
@@ -123,6 +134,24 @@ async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<Prepared
         };
         Some(
             prepare_reset(
+                state,
+                validated_cwd.as_deref(),
+                input.args.unwrap_or(&[]),
+                input.allowed_repos,
+                input.timeout,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let cherry_pick = if input.command == "cherry-pick" {
+        let Some(state) = rebase_state.as_ref() else {
+            unreachable!("cherry-pick requests load their worktree state")
+        };
+        Some(
+            prepare_cherry_pick(
                 state,
                 validated_cwd.as_deref(),
                 input.args.unwrap_or(&[]),
@@ -163,6 +192,7 @@ async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<Prepared
         cwd: validated_cwd,
         rebase,
         reset,
+        cherry_pick,
     })
 }
 
@@ -194,7 +224,7 @@ async fn authorize_and_preflight_transfer(
             &operation_name,
         )
         .await?;
-    } else if !matches!(input.command, "pull" | "rebase" | "reset")
+    } else if !matches!(input.command, "pull" | "rebase" | "reset" | "cherry-pick")
         && git_command_is_write(input.command)
     {
         let remote = transfer_remote.as_deref().unwrap_or("origin");
@@ -237,6 +267,67 @@ async fn authorize_and_preflight_transfer(
     Ok(transfer_remote)
 }
 
+fn apply_prepared_operation_args(
+    cmd: &mut Command,
+    rebase: Option<PreparedRebase>,
+    reset: Option<String>,
+    cherry_pick: Option<PreparedCherryPick>,
+    additional_args: Option<&[String]>,
+) {
+    if let Some(rebase) = rebase {
+        cmd.env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true");
+        match rebase {
+            PreparedRebase::Start { base } => {
+                cmd.arg("--merge")
+                    .arg("--no-autostash")
+                    .arg("--no-update-refs")
+                    .arg("--no-rebase-merges")
+                    .arg("--no-fork-point")
+                    .arg("--no-gpg-sign")
+                    .arg("--no-verify")
+                    .arg(base);
+            }
+            PreparedRebase::Continue => {
+                cmd.arg("--continue");
+            }
+            PreparedRebase::Abort => {
+                cmd.arg("--abort");
+            }
+        }
+    } else if let Some(base) = reset {
+        cmd.arg("--mixed").arg(base);
+    } else if let Some(cherry_pick) = cherry_pick {
+        cmd.env("GIT_EDITOR", "true");
+        match cherry_pick {
+            PreparedCherryPick::Start {
+                commit,
+                append_source_sha,
+                no_commit,
+            } => {
+                cmd.arg("--strategy=ort").arg("--no-gpg-sign");
+                if append_source_sha {
+                    cmd.arg("-x");
+                }
+                if no_commit {
+                    cmd.arg("--no-commit");
+                }
+                cmd.arg(commit);
+            }
+            PreparedCherryPick::Continue => {
+                cmd.arg("--continue");
+            }
+            PreparedCherryPick::Abort => {
+                cmd.arg("--abort");
+            }
+        }
+    } else if let Some(additional_args) = additional_args {
+        for arg in additional_args {
+            cmd.arg(arg);
+        }
+    }
+}
+
 fn build_git_command(
     input: &GitCommandInput<'_>,
     operation: PreparedOperation,
@@ -269,6 +360,12 @@ fn build_git_command(
             .arg("rebase.autoSquash=false")
             .arg("-c")
             .arg("rebase.rescheduleFailedExec=false")
+            .arg("-c")
+            .arg("commit.gpgSign=false");
+    }
+    if input.command == "cherry-pick" {
+        cmd.arg("-c")
+            .arg("core.hooksPath=/dev/null")
             .arg("-c")
             .arg("commit.gpgSign=false");
     }
@@ -310,34 +407,13 @@ fn build_git_command(
         cmd.arg("--no-verify");
     }
 
-    if let Some(rebase) = operation.rebase {
-        cmd.env("GIT_EDITOR", "true")
-            .env("GIT_SEQUENCE_EDITOR", "true");
-        match rebase {
-            PreparedRebase::Start { base } => {
-                cmd.arg("--merge")
-                    .arg("--no-autostash")
-                    .arg("--no-update-refs")
-                    .arg("--no-rebase-merges")
-                    .arg("--no-fork-point")
-                    .arg("--no-gpg-sign")
-                    .arg("--no-verify")
-                    .arg(base);
-            }
-            PreparedRebase::Continue => {
-                cmd.arg("--continue");
-            }
-            PreparedRebase::Abort => {
-                cmd.arg("--abort");
-            }
-        }
-    } else if let Some(base) = operation.reset {
-        cmd.arg("--mixed").arg(base);
-    } else if let Some(additional_args) = input.args {
-        for arg in additional_args {
-            cmd.arg(arg);
-        }
-    }
+    apply_prepared_operation_args(
+        &mut cmd,
+        operation.rebase,
+        operation.reset,
+        operation.cherry_pick,
+        input.args,
+    );
     cmd
 }
 
@@ -345,7 +421,7 @@ fn build_git_command(
 impl GitServer {
     /// Runs canonical Git subcommands. Defaults to read-only. Starting with --write enables exact main/master switching, clean default-branch fast-forward pull, constrained remote rebase/reset and explicit leased push, plus the existing limited branch setup, stash, and allowlisted transfer operations.
     #[tool(
-        description = "Canonical Git commands; configured aliases are rejected. Read-only by default. With --write, allow exact switch/checkout main or master, clean default-branch pull --ff-only, branch creation, local add/commit through any configured Fetch-authorized remote, authorized fetch/push, and constrained stash operations. Rebase accepts exactly <configured-remote>/main or /master on a clean attached non-default branch, or --continue/--abort for an active rebase. Reset accepts only --mixed <configured-remote>/main|master from a clean attached task branch when the cached remote-tracking base is a strict ancestor; main/master cannot be reset. Reset is blocked during any rebase, merge, cherry-pick, revert, bisect, sequencer, or am operation. Rebase starts authorize their selected remote; controls use repository Fetch authorization. Continue supports only validated merge-backend pick replay, never unresolved conflicts or unsafe sequencer state. Active rebase blocks push, commit, checkout, switch, pull, and another rebase. Forced push accepts only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch> from an attached non-main/master branch; stale leases and other force forms are rejected. Push/fetch authorize their configured remote URLs against --allow-repo. Fetch accepts no arguments or one remote; push options are limited to -u/--set-upstream, --no-verify, and --, whose first positional value is still an authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured force/delete refspec defaults. Stash push accepts exactly push --include-untracked --message opencode-branch-setup; stash apply accepts --index, -q/--quiet, and at most one full stash object ID or stash@{<digits>}. Other destructive operations remain blocked. Use help or help <subcommand> for discovery."
+        description = "Canonical Git commands; configured aliases are rejected. Read-only by default. With --write, allow exact switch/checkout main or master, clean default-branch pull --ff-only, branch creation, local add/commit through any configured Fetch-authorized remote, authorized fetch/push, and constrained stash operations. Rebase accepts exactly <configured-remote>/main or /master on a clean attached non-default branch, or --continue/--abort for an active rebase. Cherry-pick accepts only single non-merge commits as [-x] [--no-commit|-n] <commit> on a clean attached non-default branch, or --continue/--abort for an active single-commit cherry-pick. Reset accepts only --mixed <configured-remote>/main|master from a clean attached task branch when the cached remote-tracking base is a strict ancestor; main/master cannot be reset. Reset and cherry-pick start are blocked during any rebase, merge, cherry-pick, revert, bisect, sequencer, or am operation. Rebase starts authorize their selected remote; cherry-pick and rebase controls use repository Fetch authorization. Continue supports only validated merge-backend pick replay, never unresolved conflicts or unsafe sequencer state. Active rebase or cherry-pick blocks push, commit, checkout, switch, pull, and conflicting rebase/cherry-pick starts. Forced push accepts only --force-with-lease=refs/heads/<current-branch>:<full-40-or-64-hex> <remote> HEAD:refs/heads/<same-branch> from an attached non-main/master branch; stale leases and other force forms are rejected. Push/fetch authorize their configured remote URLs against --allow-repo. Fetch accepts no arguments or one remote; push options are limited to -u/--set-upstream, --no-verify, and --, whose first positional value is still an authorized remote. Every push disables config-driven follow-tags, selected-remote mirror, and recursive-submodule updates; ordinary pushes reject configured force/delete refspec defaults. Stash push accepts exactly push --include-untracked --message opencode-branch-setup; stash apply accepts --index, -q/--quiet, and at most one full stash object ID or stash@{<digits>}. Other destructive operations remain blocked. Use help or help <subcommand> for discovery."
     )]
     async fn git_command(
         &self,
