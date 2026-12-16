@@ -1371,7 +1371,7 @@ async fn strict_read_only_policy() {
 }
 
 // Requirement: (JIRA-001) | specs/jira/spec.md#requirement-jira-001-fixed-origin-get
-// REST responses exceeding 64 MiB fail explicitly with a redacted diagnostic tail.
+// REST responses exceeding 16 MiB fail explicitly with a redacted diagnostic tail.
 // Scenario: (JIRA-001-d) | specs/jira/spec.md#scenario-response-bounds-and-pagination-guidance
 // Oversized bodies report incompleteness and cause while invalid/stalled responses fail safely.
 // Requirement: (JIRA-005) | specs/jira/spec.md#requirement-jira-005-complete-response-output
@@ -1383,7 +1383,7 @@ async fn strict_read_only_policy() {
 // Scenario: (CMD-001-a) | specs/cmd/spec.md#scenario-valid-timeout-values-are-accepted
 // One second is accepted and bounds a stalled HTTP body.
 // Proves: invalid bodies fail explicitly, a configured deadline bounds a stalled response, later valid reads succeed, and an oversized HTTPS response yields an explicit incomplete error with a redacted tail and no partial data.
-// Flow: issue binary, malformed, stalled and valid-search GETs through the production adapter, then request a streamed >64 MiB JSON response through the native CLI with a longer deadline; assert the overflow cause, redacted tail, no token/partial data and exact request count, close the MCP client.
+// Flow: issue binary, malformed, stalled and valid-search GETs through the production adapter, then request a streamed >16 MiB JSON response through the native CLI with a longer deadline; assert the overflow cause, redacted tail, no token/partial data and exact request count, close the MCP client.
 #[tokio::test]
 async fn response_limits_and_guidance() {
     let f = Fixture::start().await;
@@ -1438,7 +1438,7 @@ async fn response_limits_and_guidance() {
         "overflow cause is missing"
     );
     assert!(
-        head.contains("body exceeds 64 MiB"),
+        head.contains("body exceeds 16 MiB"),
         "limit cause is missing"
     );
     assert!(

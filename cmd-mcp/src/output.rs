@@ -2,8 +2,12 @@
 use super::{CmdResult, ToolMode};
 use std::collections::VecDeque;
 
-/// Maximum combined captured bytes and maximum serialized application result.
-pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+/// Maximum combined captured bytes and standalone serialized result ceiling.
+/// Matches OpenCode's 16 MiB MCP stdio message-boundary limit.
+pub const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+/// Maximum outer JSON-escaped bytes for an MCP text content field, reserving
+/// 16 KiB beneath [`OUTPUT_LIMIT`] for the JSON-RPC and `CallToolResult` envelope.
+pub const MCP_TEXT_LIMIT: usize = OUTPUT_LIMIT - 16 * 1024;
 pub(crate) const OUTPUT_FORMAT_ENV: &str = "RUST_MCP_OUTPUT_FORMAT";
 
 /// Bounded raw response tail for HTTP adapters. No completed response storage.
@@ -28,7 +32,7 @@ impl ResponseTail {
         let message = message.into();
         if self.overflowed() {
             format!(
-                "{message}; body exceeds 64 MiB; incomplete response tail (untrusted text):\n{}",
+                "{message}; body exceeds 16 MiB; incomplete response tail (untrusted text):\n{}",
                 self.redacted_fragment(token)
             )
         } else {
@@ -144,13 +148,7 @@ impl Capture {
 }
 
 fn mark_overflow(result: &mut CmdResult) {
-    mark_limit(
-        result,
-        "Output exceeds 64 MiB; incomplete result contains the available tail",
-    );
-}
-
-fn mark_limit(result: &mut CmdResult, message: &str) {
+    let message = "Output exceeds 16 MiB; incomplete result contains the available tail";
     if !result
         .error
         .as_deref()
@@ -176,19 +174,22 @@ fn escaped_size(text: &str) -> usize {
         .sum()
 }
 
+pub(crate) fn json_string_len(text: &str) -> usize {
+    escaped_size(text).saturating_add(2)
+}
+
 #[derive(Clone, Copy)]
 enum ResultFormat {
-    Text,
     Structured,
     Json,
     McpText,
+    McpStructured,
     McpJson,
 }
 
 impl ResultFormat {
     fn text_size(self, text: &str) -> usize {
         match self {
-            Self::Text => text.len(),
             Self::Json => escaped_size(text),
             Self::McpText => escaped_size(text),
             Self::McpJson => text
@@ -201,7 +202,7 @@ impl ResultFormat {
                 })
                 .sum(),
             // Initial estimate only: actual YAML emission is authoritative below.
-            Self::Structured => {
+            Self::Structured | Self::McpStructured => {
                 escaped_size(text) + 2 * text.bytes().filter(|&b| b == b'\n').count()
             }
         }
@@ -209,13 +210,13 @@ impl ResultFormat {
 
     fn entry_overhead(self) -> usize {
         match self {
-            Self::Text | Self::McpText => 0,
-            Self::Structured | Self::Json | Self::McpJson => 16,
+            Self::McpText => 0,
+            Self::Structured | Self::McpStructured | Self::Json | Self::McpJson => 16,
         }
     }
 
     fn write(self, writer: &mut impl std::io::Write, result: &CmdResult) -> std::io::Result<()> {
-        if matches!(self, Self::Structured) {
+        if matches!(self, Self::Structured | Self::McpStructured) {
             return serde_yaml_ng::to_writer(writer, result).map_err(std::io::Error::other);
         }
         if matches!(self, Self::Json | Self::McpJson) {
@@ -276,7 +277,7 @@ impl ResultFormat {
                 Ok(())
             }
         }
-        let escape = matches!(self, Self::McpText | Self::McpJson);
+        let escape = matches!(self, Self::McpText | Self::McpStructured | Self::McpJson);
         let mut counter = Counter {
             size: if escape { 2 } else { 0 },
             escape,
@@ -284,17 +285,6 @@ impl ResultFormat {
         self.write(&mut counter, result)
             .expect("result size measurement");
         counter.size
-    }
-
-    fn mark_overflow(self, result: &mut CmdResult) {
-        if matches!(self, Self::McpText | Self::McpJson) {
-            mark_limit(
-                result,
-                "MCP response exceeds 16 MiB; incomplete result contains the available tail",
-            );
-        } else {
-            mark_overflow(result);
-        }
     }
 }
 
@@ -326,12 +316,12 @@ fn keep_tail(lines: &mut Vec<String>, mut budget: usize, format: ResultFormat) {
 
 /// Render command metadata and unescaped streams as readable MCP text.
 pub fn serialize_execution(result: CmdResult) -> String {
-    serialize_response(result, ResultFormat::Text)
+    serialize_response_with_limit(result, ResultFormat::McpText, MCP_TEXT_LIMIT)
 }
 
 /// Render command results as bounded JSON.
 pub fn serialize_json_execution(result: CmdResult) -> String {
-    serialize_response(result, ResultFormat::Json)
+    serialize_response_with_limit(result, ResultFormat::McpJson, MCP_TEXT_LIMIT)
 }
 
 /// Render a command result using the selected tool mode.
@@ -360,13 +350,11 @@ pub fn bound_mcp_execution_for_mode(
 
 /// Preserve structured adapter failure causes when large diagnostics need tails.
 pub fn serialize_structured_error(error: impl Into<String>) -> String {
-    serialize_response(CmdResult::err(error), ResultFormat::Structured)
-}
-
-/// Enforce the final limit after redaction, formatting and adapter postconditions.
-/// Only overflow shortens output: retain tails, not broken structured fragments.
-fn serialize_response(result: CmdResult, format: ResultFormat) -> String {
-    serialize_response_with_limit(result, format, OUTPUT_LIMIT)
+    serialize_response_with_limit(
+        CmdResult::err(error),
+        ResultFormat::McpStructured,
+        MCP_TEXT_LIMIT,
+    )
 }
 
 fn serialize_response_with_limit(
@@ -385,7 +373,7 @@ fn serialize_response_with_limit(
 fn bound_result(result: &mut CmdResult, format: ResultFormat, limit: usize) {
     let size = format.measure(result);
     if size > limit {
-        format.mark_overflow(result);
+        mark_overflow(result);
         // Large REST failure tails belong in output, not unbounded metadata.
         // Keep the full tail eligible for the response budget rather than
         // silently applying a smaller diagnostic presentation limit.
@@ -405,7 +393,7 @@ fn bound_result(result: &mut CmdResult, format: ResultFormat, limit: usize) {
                     .collect(),
             );
             result.stderr.push(diagnostic);
-            format.mark_overflow(result);
+            mark_overflow(result);
         }
         let stream_size = |stream: &[String]| {
             stream
@@ -450,12 +438,21 @@ fn bound_result(result: &mut CmdResult, format: ResultFormat, limit: usize) {
 /// Only overflow uses an error envelope: the retained tail is diagnostic text,
 /// never a partial payload presented as a successful response.
 pub fn serialize_structured(value: &impl serde::Serialize) -> String {
-    serialize_structured_with_limit(value, OUTPUT_LIMIT)
+    serialize_structured_with_limit(value, ResultFormat::McpStructured, MCP_TEXT_LIMIT)
 }
 
-fn serialize_structured_with_limit(value: &impl serde::Serialize, limit: usize) -> String {
+fn serialize_structured_with_limit(
+    value: &impl serde::Serialize,
+    format: ResultFormat,
+    limit: usize,
+) -> String {
     let text = serde_yaml_ng::to_string(value).expect("structured value serialization");
-    if text.len() <= limit {
+    let size = if matches!(format, ResultFormat::McpStructured) {
+        json_string_len(&text)
+    } else {
+        text.len()
+    };
+    if size <= limit {
         return text;
     }
     let mut result = CmdResult {
@@ -463,17 +460,26 @@ fn serialize_structured_with_limit(value: &impl serde::Serialize, limit: usize) 
         ..CmdResult::default()
     };
     mark_overflow(&mut result);
-    serialize_response_with_limit(result, ResultFormat::Structured, limit)
+    serialize_response_with_limit(result, format, limit)
 }
 
 /// Render a structured value as JSON, returning a bounded error envelope on overflow.
 pub fn serialize_json_value(value: &impl serde::Serialize) -> String {
-    serialize_json_value_with_limit(value, OUTPUT_LIMIT)
+    serialize_json_value_with_limit(value, ResultFormat::McpJson, MCP_TEXT_LIMIT)
 }
 
-fn serialize_json_value_with_limit(value: &impl serde::Serialize, limit: usize) -> String {
+fn serialize_json_value_with_limit(
+    value: &impl serde::Serialize,
+    format: ResultFormat,
+    limit: usize,
+) -> String {
     let text = serde_json::to_string(value).expect("JSON value serialization");
-    if text.len() <= limit {
+    let size = if matches!(format, ResultFormat::McpJson) {
+        json_string_len(&text)
+    } else {
+        text.len()
+    };
+    if size <= limit {
         return text;
     }
     let mut result = CmdResult {
@@ -481,16 +487,20 @@ fn serialize_json_value_with_limit(value: &impl serde::Serialize, limit: usize) 
         ..CmdResult::default()
     };
     mark_overflow(&mut result);
-    serialize_response_with_limit(result, ResultFormat::Json, limit)
+    serialize_response_with_limit(result, format, limit)
 }
 
 pub(crate) fn cli_json_output() -> bool {
     std::env::var_os(OUTPUT_FORMAT_ENV).as_deref() == Some(std::ffi::OsStr::new("json"))
 }
 
+fn cli_is_mcp() -> bool {
+    std::env::var_os("RUST_MCP_CLI").is_some()
+}
+
 fn cli_output_limit() -> usize {
-    if std::env::var_os("RUST_MCP_CLI").is_some() {
-        OUTPUT_LIMIT - 1024
+    if cli_is_mcp() {
+        MCP_TEXT_LIMIT - 1024
     } else {
         OUTPUT_LIMIT
     }
@@ -499,17 +509,35 @@ fn cli_output_limit() -> usize {
 /// Reserve space for the real process result envelope when called through MCP.
 /// Standalone CLI output retains the full shared safety ceiling.
 pub fn serialize_cli_structured(value: &impl serde::Serialize) -> String {
+    let mcp = cli_is_mcp();
     if cli_json_output() {
-        serialize_json_value_with_limit(value, cli_output_limit())
+        let format = if mcp {
+            ResultFormat::McpJson
+        } else {
+            ResultFormat::Json
+        };
+        serialize_json_value_with_limit(value, format, cli_output_limit())
     } else {
-        serialize_structured_with_limit(value, cli_output_limit())
+        let format = if mcp {
+            ResultFormat::McpStructured
+        } else {
+            ResultFormat::Structured
+        };
+        serialize_structured_with_limit(value, format, cli_output_limit())
     }
 }
 pub fn serialize_cli_error(error: impl Into<String>) -> String {
+    let mcp = cli_is_mcp();
     serialize_response_with_limit(
         CmdResult::err(error),
         if cli_json_output() {
-            ResultFormat::Json
+            if mcp {
+                ResultFormat::McpJson
+            } else {
+                ResultFormat::Json
+            }
+        } else if mcp {
+            ResultFormat::McpStructured
         } else {
             ResultFormat::Structured
         },

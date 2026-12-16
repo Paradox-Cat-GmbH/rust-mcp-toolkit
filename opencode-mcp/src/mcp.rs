@@ -15,10 +15,6 @@ use rmcp::{
 use serde_json::json;
 use std::time::Duration;
 
-// OpenCode reads one JSON-RPC line at a time with a 16 MiB limit. Leave room
-// for the content wrapper and protocol envelope beyond the encoded text.
-const MCP_TEXT_LIMIT: usize = 16 * 1024 * 1024 - 1024;
-
 pub(super) async fn serve(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> anyhow::Result<()> {
     McpServer::new(timeout, tool_mode)?
         .serve(stdio())
@@ -94,7 +90,8 @@ impl ServerHandler for McpServer {
         let id_size = serde_json::to_vec(&context.id)
             .expect("request ID serialization")
             .len();
-        let text_limit = MCP_TEXT_LIMIT.saturating_sub(id_size);
+        let text_limit =
+            cmd_mcp::MCP_TEXT_LIMIT.min((cmd_mcp::OUTPUT_LIMIT - 1024).saturating_sub(id_size));
         if text_limit < 8 * 1024 {
             return Ok(tool_error(cmd_mcp::serialize_execution_for_mode(
                 cmd_mcp::CmdResult::err("MCP request ID leaves insufficient response space"),

@@ -382,7 +382,7 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
         && request.limit.is_none()
     {
         return Ok(
-            json!({"source":SOURCE,"reference_kind":REFERENCE,"endpoint_count":ENDPOINTS.len(),"categories":CATEGORIES,"security":"Exact GET route/query allowlist, fixed HTTPS origin and startup Basic auth via /a/. No writes, plugins, caller credentials/headers/body/method, redirects, proxies or downloads. Verified TLS. Loopback MCP HTTP is unauthenticated; local clients share credentials.","usage":[{"category":"files","limit":2},{"search":"comments"},{"path":"/changes/"}],"get_example":{"path":"/config/server/version"},"guidance":GUIDANCE,"limits":"64 MiB raw/rendered results; explicit incomplete redacted errors on overflow. Deadline default 300 seconds, range 1..1800. No automatic pagination or link fetching."}),
+            json!({"source":SOURCE,"reference_kind":REFERENCE,"endpoint_count":ENDPOINTS.len(),"categories":CATEGORIES,"security":"Exact GET route/query allowlist, fixed HTTPS origin and startup Basic auth via /a/. No writes, plugins, caller credentials/headers/body/method, redirects, proxies or downloads. Verified TLS. Loopback MCP HTTP is unauthenticated; local clients share credentials.","usage":[{"category":"files","limit":2},{"search":"comments"},{"path":"/changes/"}],"get_example":{"path":"/config/server/version"},"guidance":GUIDANCE,"limits":"16 MiB raw/rendered results; explicit incomplete redacted errors on overflow. Deadline default 300 seconds, range 1..1800. No automatic pagination or link fetching."}),
         );
     }
     let limit = request.limit.unwrap_or(20);

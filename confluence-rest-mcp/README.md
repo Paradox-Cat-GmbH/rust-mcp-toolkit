@@ -167,7 +167,7 @@ and does not by itself establish an exact total.
 
 Direct-mode and CLI results contain complete redacted values as readable YAML text for the requested remote page, with no JSON wrapper,
 inspection tools or completed-output storage. Raw bodies and serialized results
-have 64 MiB ceilings; overflow returns an explicit incomplete error containing
+have 16 MiB ceilings; overflow returns an explicit incomplete error containing
 a redacted diagnostic tail. Remote pagination is separate from output limits.
 See the [shared output contract](../cmd-mcp/README.md#complete-tool-output).
 
@@ -182,7 +182,7 @@ See the [shared output contract](../cmd-mcp/README.md#complete-tool-output).
 - No administrative/plugin APIs, generic URL fetcher, attachment downloads or
   local file creation. GET is not a guarantee against server access logging,
   caches, or plugin-defined effects, which the wrapper cannot control.
-- Successful JSON bodies are capped at 64 MiB. Overflow returns an explicitly
+- Successful JSON bodies are capped at 16 MiB. Overflow returns an explicitly
   incomplete redacted tail. HTML/login pages, binary and malformed JSON fail explicitly.
 - The raw token is redacted from decoded JSON strings **and keys** before
   response serialization. This does not anonymize other page/user data. HTTP error bodies,

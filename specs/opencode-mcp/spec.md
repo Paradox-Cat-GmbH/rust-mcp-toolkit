@@ -114,7 +114,7 @@ The startup product options SHALL be `--timeout-seconds` (default 300 seconds, r
 - **Tests:** [`session_reads_forward_native_argv_and_full_export`](../../opencode-mcp/tests/e2e.rs)
 
 #### Scenario: (DISPATCH-011-g) Oversized session export reports incomplete without retry
-- **WHEN** a supported `session export` produces native output exceeding the shared 64 MiB command-result limit
+- **WHEN** a supported `session export` produces native output exceeding the shared 16 MiB command-result limit
 - **THEN** the MCP call reports an output-limit failure and incomplete result within the shared response bound, and the native export is invoked exactly once
 - **Implementation:** [native process execution](../../opencode-mcp/src/command.rs)
 - **Tests:** [`oversized_session_export_reports_incomplete_without_retry`](../../opencode-mcp/tests/e2e.rs)

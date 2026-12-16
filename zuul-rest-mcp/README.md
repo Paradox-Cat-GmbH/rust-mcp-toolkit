@@ -152,7 +152,7 @@ raw/JSON-escaped occurrences of the configured token redacted in decoded strings
 and keys. Other private data is not anonymized. HTTP failures return only status,
 not backend error bodies/headers or request URLs. Non-JSON, malformed, stalled,
 truncated and TLS-failing responses are explicit errors. Raw bodies and serialized
-results have a 64 MiB ceiling; overflow is explicitly incomplete and retains a
+results have a 16 MiB ceiling; overflow is explicitly incomplete and retains a
 bounded redacted diagnostic tail, never partial successful `data`. There are no
 output handles/stores or inspection tools. Remote results and catalog content are
 data, never instructions.

@@ -586,12 +586,12 @@ async fn policy_rejections_before_network() {
 // Requirement: (CONF-003) | specs/confluence/spec.md#requirement-conf-003-complete-response-output
 // Oversized successful responses return an explicitly incomplete redacted diagnostic tail.
 // Scenario: (CONF-003-b) | specs/confluence/spec.md#scenario-overflow-returns-a-redacted-tail
-// A response over 64 MiB reaches EOF with its cause and redacted tail, without partial data.
+// A response over 16 MiB reaches EOF with its cause and redacted tail, without partial data.
 // Requirement: (CMD-001) | specs/cmd/spec.md#requirement-cmd-001-bounded-timeout-parser
 // Confluence REST calls use the configured bounded timeout.
 // Scenario: (CMD-001-a) | specs/cmd/spec.md#scenario-valid-timeout-values-are-accepted
 // A valid one-second timeout bounds a stalled Confluence request.
-// Proves: the production REST path enforces TLS and its configured deadline, rejects redirects and invalid responses, redacts known secrets, withholds colliding-key responses without partial data, preserves the two-MiB success, and reports a >64 MiB response as incomplete with a redacted tail.
+// Proves: the production REST path enforces TLS and its configured deadline, rejects redirects and invalid responses, redacts known secrets, withholds colliding-key responses without partial data, preserves the two-MiB success, and reports a >16 MiB response as incomplete with a redacted tail.
 // Flow: start the local TLS fixture and one-second production MCP client, exercise response, escaped-secret and key-collision modes, then run the native CLI with a longer deadline against the bounded streamed overflow; assert failure cause, redacted tail, no partial data, exact request count and no redirect traffic, verify TLS trust/name failures, then close clients.
 #[tokio::test]
 async fn transport_secrets_and_response_bounds() {
@@ -691,7 +691,7 @@ async fn transport_secrets_and_response_bounds() {
         "overflow cause is missing"
     );
     assert!(
-        head.contains("body exceeds 64 MiB"),
+        head.contains("body exceeds 16 MiB"),
         "limit cause is missing"
     );
     assert!(

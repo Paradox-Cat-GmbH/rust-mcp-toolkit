@@ -227,7 +227,7 @@ under `data`; catalog data keeps its scoped shape. Download results contain
 filename, absolute path and verified byte count, never binary attachment bytes.
 Known token strings and keys are redacted before response serialization.
 
-Raw successful bodies and serialized application results have **64 MiB**
+Raw successful bodies and serialized application results have **16 MiB**
 ceilings. Overflow returns an explicit incomplete/error result with a redacted
 tail, not an empty error or a partial payload represented as complete JSON.
 Structured HTTP validation errors retain their defensive **64 KiB** body parsing

@@ -7,7 +7,7 @@ transport building blocks used by the workspace's command-oriented MCP servers.
 
 - Run child processes with direct argument passing, concurrent stdout/stderr
   capture, deadlines, cancellation and optional progress reporting. Human-facing
-  output uses a 64 MiB combined capture/result ceiling; overflow is explicit and
+  output uses a 16 MiB combined capture/result ceiling; overflow is explicit and
   returns available tails. Internal protocol capture is separately bounded.
 - Wrap trusted companion CLIs with validated literal arguments, pinned startup
   context, real process status/streams, and cooperative cancellation/cleanup.
@@ -87,21 +87,19 @@ structured results use readable YAML. Below the safety limits, tools return the
 complete requested output directly rather than previews or presentation chunks.
 Completed output is not retained or fetched again automatically.
 
-Active command capture is limited to 64 MiB combined across stdout and stderr;
-the final serialized application result has its own 64 MiB ceiling, including
-labels, metadata and formatting. Successful REST bodies use the same 64 MiB raw
+Active command capture is limited to 16 MiB combined across stdout and stderr;
+the final serialized application result has a 16 MiB standalone ceiling, while
+MCP tool responses additionally bound the outer JSON-escaped text field
+(including both JSON escaping layers in codemode) and reserve 16 KiB beneath
+16 MiB for the JSON-RPC and `CallToolResult` envelope so every stdio server
+stays within OpenCode's 16 MiB message-boundary limit. Successful REST bodies
+use the same 16 MiB raw
 body ceiling. Overflow is explicit and incomplete, with available recent output
 retained for diagnosis rather than presenting a partial result as complete.
 REST overflow diagnostics redact the configured bearer token. Smaller internal
 protocol and diagnostic limits are separate safety controls. These byte/result
 ceilings are not a process-RSS limit: active buffers, decoding, parsed values
 and serialization scratch also use memory.
-
-Adapters can additionally bound the result's encoded MCP text field for a
-smaller client framing limit. [OpenCode MCP](../opencode-mcp/README.md#response-bounds)
-uses this to stay below its client's 16 MiB message limit, accounting for JSON
-escaping and response-envelope space while retaining explicit incomplete tails.
-This does not lower the shared capture or other adapters' default result limits.
 
 Build or check it through the workspace, for example `cargo check -p cmd-mcp`.
 

@@ -410,7 +410,9 @@ impl CliWrapper {
                 let direct_success = result.is_success() && result.stderr.is_empty();
                 let structured_domain_failure =
                     result.exit_code == Some(1) && is_json_failure_payload(&parsed);
-                if direct_success || structured_domain_failure {
+                if (direct_success || structured_domain_failure)
+                    && crate::output::json_string_len(&result.output[0]) <= crate::MCP_TEXT_LIMIT
+                {
                     return result.output.remove(0);
                 }
             }
@@ -489,7 +491,7 @@ pub fn emit_cli_output(text: &str) -> anyhow::Result<()> {
     } else {
         // This text is emitted by our canonical YAML serializers, not an external
         // CLI or remote body. Inspect only their unindented diagnostic records;
-        // reparsing a complete 64 MiB body would duplicate memory and delay cleanup.
+        // reparsing a complete 16 MiB body would duplicate memory and delay cleanup.
         // Remote strings are scalar-quoted/indented by the serializer and cannot
         // introduce root records here.
         text.lines().any(|line| {
