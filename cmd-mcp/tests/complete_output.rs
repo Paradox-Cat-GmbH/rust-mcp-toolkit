@@ -3,7 +3,7 @@
 #[path = "support/command_response.rs"]
 mod command_response;
 use cmd_mcp::{
-    CliWrapper, CmdResult, OUTPUT_LIMIT, ToolMode, run_cmd, serialize_execution,
+    CliWrapper, CmdResult, MCP_TEXT_LIMIT, OUTPUT_LIMIT, ToolMode, run_cmd, serialize_execution,
     serialize_execution_for_mode, serialize_json_value,
 };
 use std::path::Path;
@@ -202,14 +202,18 @@ async fn wrapper_mode_and_domain_json_responses() {
 // External native-tool wrappers keep their existing command tool interface and emit bounded JSON results in codemode.
 // Scenario: (CMD-017-c) | specs/cmd/spec.md#scenario-repository-owned-domain-servers-expose-typed-json-operations-and-enforce-identical-authorization-in-codemode
 // Repository-owned domain servers expose typed operations and preserve authorization in codemode.
-// Proves: JSON escaping overflow produces bounded errors retaining the output tail.
-// Flow: capture large child output and assert bounded JSON errors for both serialization paths.
+// Requirement: (CMD-005) | specs/cmd/spec.md#requirement-cmd-005-finite-response-limits-with-tail
+// Shared MCP serialization enforces the 16 MiB wire-safe limit including JSON escaping layers.
+// Scenario: (CMD-005-g) | specs/cmd/spec.md#scenario-adapter-transport-framing-limits-count-encoding-layers
+// Both direct JSON serialization and CliWrapper domain-JSON pass-through stay under the 16 MiB wire budget on escape-heavy output.
+// Proves: JSON escaping overflow produces wire-bounded errors retaining the output tail across direct serializers and CliWrapper domain JSON.
+// Flow: capture escape-heavy child output under 16 MiB raw and assert wire-bounded JSON errors for serialize_json_value, serialize_execution_for_mode, and CliWrapper::run_domain_json_cancellable.
 #[tokio::test]
 async fn json_escape_overflow_returns_bounded_error_with_tail() {
     let result = run_cmd(
         Command::new("sh")
             .arg("-c")
-            .arg("head -c 34000000 /dev/zero | tr '\\000' '\"'; printf 'λ-tail'"),
+            .arg("head -c 9000000 /dev/zero | tr '\\000' '\"'; printf 'λ-tail'"),
         "test",
         "fixture",
         Duration::from_secs(30),
@@ -218,7 +222,7 @@ async fn json_escape_overflow_returns_bounded_error_with_tail() {
     .await;
     assert!(result.is_success());
     let value = serialize_json_value(&result.output[0]);
-    assert!(value.len() <= OUTPUT_LIMIT);
+    assert!(serde_json::to_string(&value).unwrap().len() <= MCP_TEXT_LIMIT);
     let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
     assert_eq!(parsed["status"], "output_limit_exceeded");
     assert!(parsed["output"][0].as_str().unwrap().ends_with("λ-tail\""));
@@ -226,8 +230,40 @@ async fn json_escape_overflow_returns_bounded_error_with_tail() {
     drop(value);
 
     let value = serialize_execution_for_mode(result, ToolMode::Codemode);
-    assert!(value.len() <= OUTPUT_LIMIT);
+    assert!(serde_json::to_string(&value).unwrap().len() <= MCP_TEXT_LIMIT);
     let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
     assert_eq!(parsed["status"], "output_limit_exceeded");
     assert!(parsed["output"][0].as_str().unwrap().ends_with("λ-tail"));
+    drop(parsed);
+    drop(value);
+
+    let wrapper = CliWrapper::from_executable(
+        Path::new("/bin/sh"),
+        Vec::new(),
+        Vec::new(),
+        Duration::from_secs(30),
+        "test",
+    )
+    .unwrap()
+    .with_json_output();
+    let args = vec![
+        "-c".into(),
+        "printf '{\"data\":\"'; head -c 6000000 /dev/zero | tr '\\000' '\"' | sed 's/\"/\\\\\"/g'; printf 'λ-tail\"}'".into(),
+    ];
+    let raw = wrapper.execute(&args, None).await;
+    assert!(
+        raw.is_success(),
+        "raw JSON must fit capture ceiling: {raw:?}"
+    );
+    assert!(raw.output[0].len() < OUTPUT_LIMIT);
+    assert!(serde_json::to_string(&raw.output[0]).unwrap().len() > MCP_TEXT_LIMIT);
+    drop(raw);
+
+    let domain = wrapper
+        .run_domain_json_cancellable(&args, None, tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(serde_json::to_string(&domain).unwrap().len() <= MCP_TEXT_LIMIT);
+    let parsed: serde_json::Value = serde_json::from_str(&domain).unwrap();
+    assert_eq!(parsed["status"], "output_limit_exceeded");
+    assert!(parsed["output"][0].as_str().unwrap().ends_with("λ-tail\"}"));
 }

@@ -62,7 +62,7 @@ undocumented_unsafe_blocks = "deny"
 self_named_module_files = "deny"
 too_many_lines = "deny"
 
-# Exercise the real 64 MiB response boundaries without spending minutes in
+# Exercise the real 16 MiB response boundaries without spending minutes in
 # debug-mode scalar parsing/emission. Normal development/release profiles stay
 # unchanged; these overrides apply only to the code used by the test binaries.
 [profile.test.package.cmd-mcp]

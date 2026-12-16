@@ -38,7 +38,7 @@ default the server forces `--no-daemon --offline --no-build-cache`; each
 forced flag is omitted when the corresponding startup CLI flag is given
 (`--daemon`, `--online`, `--build-cache`). The task and additional arguments
 follow the forced flags. Output follows the shared command response (plain text in direct mode, JSON in codemode per CMD-017) with
-the shared 64 MiB combined capture/result ceilings with explicit incomplete tails on overflow, progress notifications, and the hard
+the shared 16 MiB combined capture/result ceilings with explicit incomplete tails on overflow, progress notifications, and the hard
 `--timeout-seconds` deadline (default 300, range 1..=1800) with kill/reap on
 expiry.
 

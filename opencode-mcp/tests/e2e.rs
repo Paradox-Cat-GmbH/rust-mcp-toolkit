@@ -842,12 +842,8 @@ async fn oversized_session_export_reports_incomplete_without_retry() {
         assert!(is_tool_error(&response), "oversized export succeeded");
         let text = tool_text(&response);
         assert!(
-            text.contains("Output exceeds 64 MiB"),
-            "missing capture cause"
-        );
-        assert!(
-            text.contains("MCP response exceeds 16 MiB"),
-            "missing transport cause"
+            text.contains("Output exceeds 16 MiB"),
+            "missing output-limit cause"
         );
         assert!(
             text.contains("output_limit_exceeded"),
@@ -959,7 +955,7 @@ async fn mcp_frame_limit_returns_incomplete_and_keeps_connection() {
                 assert!(stdout == output, "fitting native export was modified");
             } else {
                 assert!(is_tool_error(&response), "oversized export succeeded");
-                assert!(text.contains("MCP response exceeds 16 MiB"));
+                assert!(text.contains("Output exceeds 16 MiB"));
                 assert!(text.contains("output_limit_exceeded"));
                 assert!(text.contains("incomplete"));
                 assert!(text.contains("stdout-tail-🙂"));

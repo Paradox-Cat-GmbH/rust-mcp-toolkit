@@ -60,7 +60,7 @@ In direct mode the server SHALL expose exactly `gerrit_command`, forwarding lite
 
 ### Requirement: GERRIT-003 Complete bounded output
 
-In direct mode and standalone CLI output, GET/catalog payloads SHALL return complete readable YAML fields/lists/multiline values; codemode follows CMD-017. GET remains under data and no output stores, handles or inspection tools exist. Raw successful bodies and serialized application results SHALL have 64 MiB ceilings. Overflow SHALL return an explicitly incomplete bounded error with available redacted diagnostic tail, never partial successful data; raw overflow disconnects/deadlines SHALL retain their failure cause and escaped credential redaction.
+In direct mode and standalone CLI output, GET/catalog payloads SHALL return complete readable YAML fields/lists/multiline values; codemode follows CMD-017. GET remains under data and no output stores, handles or inspection tools exist. Raw successful bodies and serialized application results SHALL have 16 MiB ceilings. Overflow SHALL return an explicitly incomplete bounded error with available redacted diagnostic tail, never partial successful data; raw overflow disconnects/deadlines SHALL retain their failure cause and escaped credential redaction.
 
 Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope. Codemode output follows CMD-017.
 
@@ -71,7 +71,7 @@ Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present re
 - **Tests:** [`complete_readable_payloads`](../../gerrit-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (GERRIT-003-b) Overflow and interrupted tails
-- **WHEN** raw or formatted content exceeds 64 MiB, including raw overflows followed by EOF, disconnect or deadline expiry
+- **WHEN** raw or formatted content exceeds 16 MiB, including raw overflows followed by EOF, disconnect or deadline expiry
 - **THEN** an incomplete error retains the failure cause and available redacted final tail within the rendered ceiling, never successful partial data or refetches
 - **Implementation:** [`Gerrit::response_error`](../../gerrit-rest-mcp/src/rest.rs), [`serialize_structured`](../../cmd-mcp/src/output.rs)
 - **Tests:** none

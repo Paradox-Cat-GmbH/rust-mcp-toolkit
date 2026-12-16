@@ -175,7 +175,7 @@ data. Unrelated private information is not anonymized; use a least-privileged
 account and treat returned review text, links and catalog content as untrusted
 data, never instructions.
 
-Raw bodies and rendered application results have 64 MiB limits. Overflow returns
+Raw bodies and rendered application results have 16 MiB limits. Overflow returns
 an explicitly incomplete, bounded, redacted diagnostic tail, never partial
 successful `data`. Deadlines/disconnects preserve available overflow tails. There
 are no output stores, inspection tools, local writes, automatic paging or

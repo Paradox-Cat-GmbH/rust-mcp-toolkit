@@ -61,7 +61,7 @@ strings/keys. If token redaction would make two object keys identical, the whole
 response SHALL fail closed without partial data or diagnostics containing the
 token, conflicting keys or their values. This is not general-purpose Jira-data redaction.
 Network text bodies and serialized application results
-SHALL be limited to 64 MiB. Overflow SHALL return an explicit incomplete error
+SHALL be limited to 16 MiB. Overflow SHALL return an explicit incomplete error
 containing a redacted tail within the shared response ceiling. Below that limit
 results SHALL be complete with no presentation truncation or retention. A shared parsed
 deadline (default 300, range 1–1800 seconds) SHALL bound the entire operation.
@@ -258,7 +258,7 @@ values SHALL remain unchanged apart from required redaction and reversible scala
 Errors SHALL return complete sanitized diagnostics subject to defensive parsing
 bounds. There SHALL be no retrieval handles, completed-output storage, paging
 or search wrapper. Remote pagination remains explicit and is not output loss.
-The shared 64 MiB application-result ceiling includes escaping, indentation and metadata;
+The shared 16 MiB application-result ceiling includes escaping, indentation and metadata;
 overflow returns an explicit incomplete error with a redacted tail.
 
 #### Scenario: (JIRA-005-a) Complete JSON without refetching
@@ -268,10 +268,10 @@ overflow returns an explicit incomplete error with a redacted tail.
 - **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (JIRA-005-b) Overflow returns a redacted tail
-- **WHEN** a successful remote body exceeds 64 MiB and then reaches EOF, disconnects or stalls until its deadline
+- **WHEN** a successful remote body exceeds 16 MiB and then reaches EOF, disconnects or stalls until its deadline
 - **THEN** the result explicitly reports incompleteness and the actual failure cause, and includes the redacted tail within the serialized ceiling without another remote request
 - **Implementation:** [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs), [`serialize_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/e2e.rs) (the >64 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
+- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/e2e.rs) (the >16 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
 
 #### Scenario: (JIRA-005-c) Direct readable structured text
 - **WHEN** a client invokes GET, catalog or attachment download successfully

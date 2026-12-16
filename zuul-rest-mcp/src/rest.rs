@@ -154,7 +154,7 @@ impl Zuul {
             body.into_error(message, token)
         } else if body.overflowed() {
             format!(
-                "{}; body exceeds 64 MiB; incomplete response tail (untrusted text):\n{}",
+                "{}; body exceeds 16 MiB; incomplete response tail (untrusted text):\n{}",
                 message.into(),
                 String::from_utf8_lossy(&body.into_bytes())
             )

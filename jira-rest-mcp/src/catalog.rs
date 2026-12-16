@@ -367,7 +367,7 @@ fn endpoint<'a>(document: &'a Value, entry: &'a Entry) -> Result<Endpoint<'a>, &
             query,
         },
         example_guidance: "Replace <placeholders> with real values. Query placeholders enumerate only policy-permitted documented options, not required defaults; omit unused optional parameters. Parameter schemas/descriptions are the authority.",
-        pagination: "Use only this endpoint's documented pagination parameters. GET does not auto-page. Each response is complete up to 64 MiB; overflow is an explicit incomplete error containing a redacted tail.",
+        pagination: "Use only this endpoint's documented pagination parameters. GET does not auto-page. Each response is complete up to 16 MiB; overflow is an explicit incomplete error containing a redacted tail.",
     })
 }
 
@@ -457,7 +457,7 @@ pub(crate) fn respond(request: Request) -> Value {
             "downloads":"Unix: defaults to server startup cwd, pinned once; --download-root overrides it. Server cwd is not client/agent/repository cwd and is not transmitted by the client. New safe basename, no overwrite, max 25 MiB; returns absolute path and verified bytes. Never render/execute HTML or supply a content URL.",
             "query_guidance":"Request exact /rest/api/2/search for JQL examples, quoting/dates/ORDER BY, pagination, diagnostics and latest-comment workflow; /rest/api/2/issue/{issueIdOrKey}/comment for created/-created sorting; /rest/api/2/jql/autocompletedata for deployment function/field discovery.",
             "limitations":"Only documented GET templates and query names under /rest/ are callable. Email-template ZIP creation, ambiguous screens GET and mutation action paths are blocked. Experimental endpoints may need an unsupported opt-in header. updateHistory/flush must be omitted or false. Jira may still log requests or update internal read caches; the wrapper cannot control server internals. Downloads intentionally create local files. Instance availability is not guaranteed.",
-            "pagination":"Use documented endpoint parameters (commonly startAt/maxResults). No automatic paging. Results are complete up to 64 MiB; overflow returns an explicit incomplete error and redacted tail."})
+            "pagination":"Use documented endpoint parameters (commonly startAt/maxResults). No automatic paging. Results are complete up to 16 MiB; overflow returns an explicit incomplete error and redacted tail."})
     } else {
         let limit = request.limit.unwrap_or(20);
         if !(1..=50).contains(&limit) || request.search.as_ref().is_some_and(|s| s.len() > 256) {

@@ -6,7 +6,7 @@ conversions.
 The MCP server process must resolve `ffmpeg` on its host `PATH`; this wrapper
 does not require a separate `ffprobe` executable.
 
-Results contain complete stdout/stderr up to the shared 64 MiB capture/result
+Results contain complete stdout/stderr up to the shared 16 MiB capture/result
 ceilings; overflow returns an explicit incomplete error with output tails.
 There are no inspection tools or completed-output stores.
 See [shared output safety limits](../cmd-mcp/README.md#complete-tool-output).

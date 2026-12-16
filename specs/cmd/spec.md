@@ -155,11 +155,14 @@ remote page. Intentionally scoped summary endpoints retain their scope.
 - **Tests:** [`complete_output`](../../cargo-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/complete_output.rs)
 
 ### Requirement: CMD-005 Finite response limits with tail
-Active command capture SHALL keep at most 64 MiB of combined stdout/stderr
+Active command capture SHALL keep at most 16 MiB of combined stdout/stderr
 bytes, discarding oldest bytes only on overflow while continuing to drain.
-The final application-result text SHALL fit 64 MiB including
-section labels, formatting whitespace, applicable scalar escaping and metadata,
-before MCP/transport framing. Overflow SHALL return
+Standalone CLI application-result text SHALL fit 16 MiB including section
+labels, formatting whitespace, applicable scalar escaping and metadata.
+MCP tool responses SHALL additionally fit beneath the 16 MiB stdio message-boundary
+ceiling after JSON encoding inside the MCP text field—including both JSON
+escaping layers in codemode—while reserving space for the JSON-RPC and
+`CallToolResult` envelope. Overflow SHALL return
 an explicit incomplete/error result containing the most recent available
 output, never an empty error merely because output exceeded the limit and
 never partial output represented as complete success. Separate streams remain
@@ -168,26 +171,18 @@ shared between streams, retaining both tails when both are busy. Deadline,
 exit and capture-failure information remains honest. The ceiling is not a
 process-RSS limit: active ring capacity, decoding, parsed JSON and serialization
 scratch memory are additional but finite; completed output is not retained.
-Successful REST bodies use the same 64 MiB raw-byte ceiling and return a
+Successful REST bodies use the same 16 MiB raw-byte ceiling and return a
 redacted diagnostic tail on overflow. Smaller internal protocol/error-body
 bounds remain security controls, not presentation limits.
 
-An adapter MAY enforce a smaller transport-compatible response budget without
-changing the shared raw capture or default application-result ceilings. Such
-a budget SHALL count the result's encoding inside the MCP JSON text field,
-including both JSON escaping layers in codemode, and reserve space for the
-response envelope. Transport overflow SHALL preserve an explicit incomplete
-error and available UTF-8-safe stream tails; content fitting the transport
-budget SHALL remain complete.
-
 #### Scenario: (CMD-005-a) Capture overflow includes the tail
-- **WHEN** a child emits more than 64 MiB
+- **WHEN** a child emits more than 16 MiB
 - **THEN** the drained result is explicitly incomplete and contains its output tail
 - **Implementation:** [`Capture`](../../cmd-mcp/src/output.rs)
 - **Tests:** none
 
 #### Scenario: (CMD-005-b) Structured escaping and metadata count toward the limit
-- **WHEN** scalar escaping or adapter metadata pushes the structured application result over 64 MiB
+- **WHEN** scalar escaping or adapter metadata pushes the structured application result over 16 MiB
 - **THEN** final serialization preserves diagnostic tails in a valid bounded YAML error result
 - **Implementation:** [`serialize_structured`](../../cmd-mcp/src/output.rs)
 - **Tests:** none
@@ -205,22 +200,22 @@ budget SHALL remain complete.
 - **Tests:** none
 
 #### Scenario: (CMD-005-e) Structured whitespace counts toward the limit
-- **WHEN** a REST payload fits the raw-body ceiling but exceeds 64 MiB after readable formatting
+- **WHEN** a REST payload fits the raw-body ceiling but exceeds 16 MiB after readable formatting
 - **THEN** the returned structured text is bounded and explicitly incomplete, preserving the available diagnostic tail rather than presenting a partial payload as success
 - **Implementation:** [`serialize_structured`](../../cmd-mcp/src/output.rs)
 - **Tests:** none
 
 #### Scenario: (CMD-005-f) Plain text response metadata counts toward the limit
-- **WHEN** captured command text fits the raw-byte ceiling but metadata and section labels push the response over 64 MiB
+- **WHEN** captured command text fits the raw-byte ceiling but metadata and section labels push the response over 16 MiB
 - **THEN** the complete formatted response fits the ceiling with an explicit incomplete error and the available UTF-8 tail
 - **Implementation:** [`serialize_execution`](../../cmd-mcp/src/output.rs)
 - **Tests:** none
 
 #### Scenario: (CMD-005-g) Adapter transport framing limits count encoding layers
-- **WHEN** an OpenCode native result fits the shared capture ceiling but its direct or codemode MCP response exceeds the client's 16 MiB framing budget, including JSON escaping and envelope overhead
-- **THEN** the adapter returns a bounded incomplete error with available stream tails and honest exit diagnostics, fitting results remain intact, and a subsequent request succeeds on the same connection
-- **Implementation:** [bounded result serialization](../../cmd-mcp/src/output.rs), [OpenCode MCP adapter](../../opencode-mcp/src/mcp.rs)
-- **Tests:** [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs)
+- **WHEN** a command or companion-CLI result fits the 16 MiB raw capture ceiling but its direct or codemode MCP response exceeds the 16 MiB framing budget after JSON escaping and envelope overhead
+- **THEN** shared serialization returns a bounded incomplete error with available stream tails and honest exit diagnostics, fitting results remain intact, and a subsequent request succeeds on the same connection
+- **Implementation:** [bounded result serialization](../../cmd-mcp/src/output.rs), [companion CLI wrapper](../../cmd-mcp/src/cli_wrapper.rs), [OpenCode MCP adapter](../../opencode-mcp/src/mcp.rs)
+- **Tests:** [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs), [`mcp_frame_limit_bounds_escape_heavy_response_in_both_modes`](../../sonarqube-rest-mcp/tests/e2e.rs)
 
 ### Requirement: CMD-006 Unmodified text output
 Below the safety ceiling, text SHALL NOT be split into presentation chunks,
@@ -437,7 +432,7 @@ subject to the shared finite response ceiling.
 ### Requirement: CMD-015 CLI-first MCP adapters
 
 The single-command adapter contract applies in default `--tool-mode direct`; standalone CLIs retain their native interface. `--tool-mode codemode` is governed by CMD-017.
-Confluence, Jira, Gerrit, Zuul, Learning and Spec SHALL expose one lean args-only MCP command adapter per service invoking its fixed trusted companion CLI without a shell. Native top-level/subcommand help SHALL work offline; catalogs SHALL remain native progressive discovery, with Jira's configured runtime OpenAPI source as the explicit catalog-network exception. Native commands SHALL own domain validation. Adapters SHALL retain actual process exit status/stdout/stderr and the shared response ceiling, preserving native YAML payloads rather than JSON-encoding them. Startup executable, working directory, environment, credentials, authorization, CA/document snapshots and inherited directory capabilities SHALL not be request-overridable. Each adapter SHALL support a stable genuine Git linked worktree as its exact canonical startup directory; it SHALL not assume `.git` is a directory or retarget to a main/sibling checkout or universal path. Before each execution, the adapter SHALL verify that the process's current canonical directory still matches that pinned startup path. If its pathname has changed or become unavailable, it SHALL fail before child execution rather than reopening or retargeting the path. The diagnostic SHALL retain the `Server root pathname changed` prefix, identify that the startup directory was moved or is unavailable, and direct clients to reconnect or restart only the affected MCP server. Arguments exceeding 256 entries/64 KiB, containing NUL or malformed schema fields SHALL fail before execution. Native output under MCP SHALL reserve 1 KiB for the total command envelope; standalone output retains the 64 MiB ceiling.
+Confluence, Jira, Gerrit, Zuul, Learning and Spec SHALL expose one lean args-only MCP command adapter per service invoking its fixed trusted companion CLI without a shell. Native top-level/subcommand help SHALL work offline; catalogs SHALL remain native progressive discovery, with Jira's configured runtime OpenAPI source as the explicit catalog-network exception. Native commands SHALL own domain validation. Adapters SHALL retain actual process exit status/stdout/stderr and the shared response ceiling, preserving native YAML payloads rather than JSON-encoding them. Startup executable, working directory, environment, credentials, authorization, CA/document snapshots and inherited directory capabilities SHALL not be request-overridable. Each adapter SHALL support a stable genuine Git linked worktree as its exact canonical startup directory; it SHALL not assume `.git` is a directory or retarget to a main/sibling checkout or universal path. Before each execution, the adapter SHALL verify that the process's current canonical directory still matches that pinned startup path. If its pathname has changed or become unavailable, it SHALL fail before child execution rather than reopening or retargeting the path. The diagnostic SHALL retain the `Server root pathname changed` prefix, identify that the startup directory was moved or is unavailable, and direct clients to reconnect or restart only the affected MCP server. Arguments exceeding 256 entries/64 KiB, containing NUL or malformed schema fields SHALL fail before execution. Native output under MCP SHALL reserve space for the total command and MCP envelope; standalone output retains the 16 MiB ceiling.
 
 Writer cancellation, caller-future drop and process deadline SHALL request cooperative cleanup before a bounded five-second forced-termination fallback. Async writers SHALL unwind owned cleanup; synchronous writers SHALL check cancellation between bounded writes/publication. Forced termination, crashes or uninterruptible filesystem operations MAY leave residual state and SHALL be reported without claiming successful cleanup. Existing external CLI wrappers SHALL retain their original execution contract.
 

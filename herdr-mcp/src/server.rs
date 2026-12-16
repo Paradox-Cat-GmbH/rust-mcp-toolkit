@@ -130,6 +130,9 @@ impl HerdrServer {
     }
 
     fn result(&self, output: cmd_mcp::CmdResult, failed: bool) -> CallToolResult {
+        let output =
+            cmd_mcp::bound_mcp_execution_for_mode(output, self.tool_mode, cmd_mcp::MCP_TEXT_LIMIT);
+        let failed = failed || !output.is_success();
         let text = cmd_mcp::serialize_execution_for_mode(output, self.tool_mode);
         if failed {
             tool_error(text)

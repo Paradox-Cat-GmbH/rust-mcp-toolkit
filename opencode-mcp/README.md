@@ -66,18 +66,16 @@ To create a worktree or launch an OpenCode worker, use the separate
 
 ## Response bounds
 
-Native capture retains the shared 64 MiB ceiling, but OpenCode's stdio client
-rejects a message that reaches 16 MiB without a message boundary. Both tool
-modes therefore apply a smaller response-content budget, counting the MCP JSON
-text-field escaping (including the extra JSON layer in codemode) and reserving
-space for the response envelope.
+All workspace MCP servers share a 16 MiB capture and MCP wire-response ceiling
+so responses stay below OpenCode's 16 MiB stdio message-boundary limit. Both
+tool modes count the outer MCP JSON text-field escaping (including both JSON
+layers in codemode) and reserve space for the response envelope and request ID.
 
 Exports that fit this wire budget remain complete. An oversized export returns
 an explicit `output_limit_exceeded` incomplete/error result with available
 UTF-8-safe stdout/stderr tails and native exit diagnostics, rather than a
 successful partial export or a connection-closing message. The wrapper does not
 retry the export, and the same MCP connection remains available for later calls.
-Other servers' shared output limits are unchanged.
 
 **Session exports may contain sensitive conversation and workspace data.** A
 successful native export is not reduced to a safe summary or tail, even when the

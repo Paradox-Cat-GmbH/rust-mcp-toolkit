@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const TOKEN: &str = "synthetic-token-789";
 type Client = RunningService<RoleClient, ()>;
@@ -192,6 +192,14 @@ impl Fixture {
                             "collision" => {
                                 ("200 OK", "", format!(r#"{{"{TOKEN}":1,"[REDACTED]":2}}"#))
                             }
+                            "escape-heavy" => (
+                                "200 OK",
+                                "",
+                                format!(
+                                    r#"{{"s":"\u0001{}sonar-tail-🙂"}}"#,
+                                    r#"\""#.repeat(4_194_000)
+                                ),
+                            ),
                             "oversized" => {
                                 let _ = stream
                                     .write_all(
@@ -1757,4 +1765,119 @@ async fn loopback_http_parity() {
     client.close().await.unwrap();
     child.kill().await.unwrap();
     child.wait().await.unwrap();
+}
+
+// Requirement: (CMD-005) | specs/cmd/spec.md#requirement-cmd-005-finite-response-limits-with-tail
+// Companion-CLI REST servers enforce the shared 16 MiB MCP wire framing limit in both tool modes.
+// Scenario: (CMD-005-g) | specs/cmd/spec.md#scenario-adapter-transport-framing-limits-count-encoding-layers
+// An escape-heavy SonarQube response fitting the 8 MiB HTTP cap stays under 16 MiB on the MCP stdio wire and keeps the connection usable.
+// Proves: production sonarqube-rest-mcp stdio frames fit a 16 MiB client reader in direct and codemode when escaping pushes a valid REST payload over the wire limit, while fitting calls stay intact and later calls succeed.
+// Flow: launch sonarqube-rest-mcp over stdio in direct and codemode behind a 16 MiB bounded frame reader, issue a fitting GET, an escape-heavy GET near 8 MiB raw, and a follow-up GET, asserting intact fitting data, bounded output_limit_exceeded tail diagnostics, and follow-up success.
+#[tokio::test]
+async fn mcp_frame_limit_bounds_escape_heavy_response_in_both_modes() {
+    let fixture = Fixture::start().await;
+    for mode in ["direct", "codemode"] {
+        let mut command = fixture.command_with_timeout(true, true, "30");
+        command
+            .args(["--tool-mode", mode])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+        async fn send(stdin: &mut tokio::process::ChildStdin, msg: Value) {
+            let bytes = serde_json::to_vec(&msg).unwrap();
+            stdin.write_all(&bytes).await.unwrap();
+            stdin.write_all(b"\n").await.unwrap();
+            stdin.flush().await.unwrap();
+        }
+        async fn read_bounded(stdout: &mut BufReader<tokio::process::ChildStdout>) -> Value {
+            const MCP_FRAME_LIMIT: usize = 16 * 1024 * 1024;
+            let mut frame = Vec::new();
+            loop {
+                let bytes = stdout.fill_buf().await.unwrap();
+                assert!(!bytes.is_empty(), "sonarqube-rest-mcp closed stdout");
+                let boundary = bytes.iter().position(|&b| b == b'\n');
+                let consumed = boundary.map_or(bytes.len(), |i| i + 1);
+                assert!(
+                    frame.len() + consumed < MCP_FRAME_LIMIT,
+                    "sonarqube-rest-mcp wrote 16 MiB without a message boundary"
+                );
+                frame.extend_from_slice(&bytes[..consumed]);
+                stdout.consume(consumed);
+                if boundary.is_some() {
+                    return serde_json::from_slice::<Value>(&frame).unwrap();
+                }
+            }
+        }
+
+        send(
+            &mut stdin,
+            json!({
+                "jsonrpc":"2.0",
+                "id":1,
+                "method":"initialize",
+                "params":{
+                    "protocolVersion":"2025-11-25",
+                    "capabilities":{},
+                    "clientInfo":{"name":"sonarqube-frame-e2e","version":"1"}
+                }
+            }),
+        )
+        .await;
+        let init = tokio::time::timeout(Duration::from_secs(15), read_bounded(&mut stdout))
+            .await
+            .unwrap();
+        assert!(init.get("error").is_none(), "{init}");
+        send(
+            &mut stdin,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        )
+        .await;
+
+        let make_call = |id: u64, q: &str| {
+            let (name, arguments) = if mode == "direct" {
+                (
+                    "sonarqube_command",
+                    json!({"args":["get","--path","/api/projects/search","--query",format!("q={q}")]}),
+                )
+            } else {
+                ("sonarqube_projects_search", json!({"q":q}))
+            };
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+        };
+
+        send(&mut stdin, make_call(2, "fit")).await;
+        let fit = tokio::time::timeout(Duration::from_secs(15), read_bounded(&mut stdout))
+            .await
+            .unwrap();
+        let fit_text = fit["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(fit_text.contains("fixture-success"), "{fit_text}");
+
+        send(&mut stdin, make_call(3, "escape-heavy")).await;
+        let overflow = tokio::time::timeout(Duration::from_secs(60), read_bounded(&mut stdout))
+            .await
+            .unwrap();
+        let overflow_text = overflow["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(overflow_text.contains("Output exceeds 16 MiB"));
+        assert!(overflow_text.contains("output_limit_exceeded"));
+        assert!(overflow_text.contains("sonar-tail-🙂"));
+        assert!(!overflow_text.contains('\u{fffd}'));
+        if mode == "codemode" {
+            let parsed: Value = serde_json::from_str(overflow_text).unwrap();
+            assert_eq!(parsed["status"], "output_limit_exceeded");
+        }
+
+        send(&mut stdin, make_call(4, "after")).await;
+        let after = tokio::time::timeout(Duration::from_secs(15), read_bounded(&mut stdout))
+            .await
+            .unwrap();
+        let after_text = after["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(after_text.contains("fixture-success"), "{after_text}");
+
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+    }
 }

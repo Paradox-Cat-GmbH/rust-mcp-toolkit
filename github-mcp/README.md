@@ -32,7 +32,7 @@ authenticate with
 | `gh_command` native release actions | `release list/view` | Read-only even with `--write`; `release view` selects the latest release or one literal tag. Release writes/downloads are blocked. See the [complete command/flag policy](command-policy.md). |
 | MCP tool | `pr_merge_watch` | Supports `create`, `status`, and `cancel`: create watches one positive PR number or continuously watches a repository for newly merged PRs; explicit-PR TTL defaults to `86400` seconds (`1..=604800`), while repository watches have no TTL. A repository is required unless `--fixed-repo` is set. Status/cancel use a `watch_id`. Read-only; emits the `github.pr.merged` event. See [PR merge watches](#pr-merge-watches). |
 
-Ordinary results contain complete stdout/stderr up to the shared 64 MiB
+Ordinary results contain complete stdout/stderr up to the shared 16 MiB
 capture/result ceilings; overflow returns an explicit incomplete error with
 output tails. See [shared output safety limits](../cmd-mcp/README.md#complete-tool-output).
 Attachment output follows its separate sanitized path; raw sensitive native

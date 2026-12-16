@@ -348,7 +348,7 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             "security":"Safe route allowlist, not blanket GET access: administrative GETs including promote/dequeue are blocked. Fixed HTTPS origin; optional startup ZUUL_API_TOKEN Bearer auth. No caller credentials, writes, redirects, proxies, downloads or local file writes; verified TLS.",
             "usage":[{"category":"builds","limit":2},{"search":"status"},{"path":"/api/tenant/{tenant}/builds"}],
             "get_example":{"path":"/api/tenants"},
-            "limits":"64 MiB raw/serialized responses; explicit redacted incomplete errors on overflow. No automatic pagination. Deadline default 300 seconds, range 1..1800. Use bounded history limit/skip. Status schema is unstable."}),
+            "limits":"16 MiB raw/serialized responses; explicit redacted incomplete errors on overflow. No automatic pagination. Deadline default 300 seconds, range 1..1800. Use bounded history limit/skip. Status schema is unstable."}),
         );
     }
     let limit = request.limit.unwrap_or(20);

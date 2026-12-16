@@ -66,7 +66,7 @@ In direct mode the server SHALL expose exactly `zuul_command`, forwarding litera
 
 ### Requirement: ZUUL-003 Complete bounded output
 
-In direct mode and standalone CLI output, GET and catalog payloads SHALL return complete readable YAML fields/lists/multiline values, not JSON embedded in text or an output string; codemode follows CMD-017. GET SHALL retain `data`. No output stores, retrieval handles or inspection tools SHALL exist. Both raw successful bodies and serialized application results SHALL have a 64 MiB ceiling. Oversized responses SHALL return explicitly incomplete bounded errors with diagnostic tails, not partial successful data; known startup tokens SHALL be redacted in overflow tails, including JSON-escaped occurrences and interrupted transfers. Anonymous overflow SHALL not perform empty-token replacement.
+In direct mode and standalone CLI output, GET and catalog payloads SHALL return complete readable YAML fields/lists/multiline values, not JSON embedded in text or an output string; codemode follows CMD-017. GET SHALL retain `data`. No output stores, retrieval handles or inspection tools SHALL exist. Both raw successful bodies and serialized application results SHALL have a 16 MiB ceiling. Oversized responses SHALL return explicitly incomplete bounded errors with diagnostic tails, not partial successful data; known startup tokens SHALL be redacted in overflow tails, including JSON-escaped occurrences and interrupted transfers. Anonymous overflow SHALL not perform empty-token replacement.
 
 Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present real process status and labeled stdout/stderr. Structured response/data assertions refer to that unchanged payload inside stdout, with space reserved for the shared total-response envelope. Codemode output follows CMD-017.
 
@@ -77,7 +77,7 @@ Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present re
 - **Tests:** [`complete_readable_payloads`](../../zuul-rest-mcp/tests/e2e.rs)
 
 #### Scenario: (ZUUL-003-b) Overflow and interrupted tails
-- **WHEN** raw or formatted content exceeds 64 MiB, including raw overflows followed by EOF, disconnect or deadline expiry, with or without a token
+- **WHEN** raw or formatted content exceeds 16 MiB, including raw overflows followed by EOF, disconnect or deadline expiry, with or without a token
 - **THEN** the result reports incompleteness and its failure cause, retains the final available diagnostic tail within the serialized ceiling, redacts configured tokens and never returns partial successful data or refetches
 - **Implementation:** [`Zuul::response_error`](../../zuul-rest-mcp/src/rest.rs), [`serialize_structured`](../../cmd-mcp/src/output.rs)
 - **Tests:** none

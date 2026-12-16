@@ -111,7 +111,7 @@ apply.
 ### Output size limit
 
 Results contain complete stdout/stderr. Combined capture and serialized results
-have 64 MiB ceilings; overflow returns an explicit incomplete error with output
+have 16 MiB ceilings; overflow returns an explicit incomplete error with output
 tails. No inspection tools or completed-output storage remain.
 See [shared output safety limits](../cmd-mcp/README.md#complete-tool-output).
 

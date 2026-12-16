@@ -197,7 +197,7 @@ impl Gerrit {
         let bytes = body.into_bytes();
         let tail = self.redact_fragment(&String::from_utf8_lossy(&bytes));
         format!(
-            "{message}; body exceeds 64 MiB; incomplete response tail (untrusted text):\n{tail}"
+            "{message}; body exceeds 16 MiB; incomplete response tail (untrusted text):\n{tail}"
         )
     }
 
