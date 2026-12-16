@@ -64,7 +64,7 @@ invocation, such as `cargo fmt failed (exit 1)`. The safety check runs before `c
 #### Scenario: (CARGO-001-e) Failed fmt check reports the exact short error and preserves output
 - **WHEN** the real `cargo-mcp` receives `cargo_command(command="fmt", args=["--check", "--manifest-path", "<absolute fixture manifest>"])` for a formatting-invalid standalone temporary crate and cargo exits 1
 - **THEN** the plain-text result has the exact error `cargo fmt failed (exit 1)` and preserves complete labeled stdout and stderr subject to the shared safety ceiling
-- **Implementation:** [`CargoServer::cargo_command`](../../cargo-mcp/src/main.rs), [`run_cmd`](../../cmd-mcp/src/output.rs), [`CmdResult`](../../cmd-mcp/src/lib.rs)
+- **Implementation:** [`CargoServer::cargo_command`](../../cargo-mcp/src/main.rs), [`run_cmd`](../../cmd-mcp/src/command_output.rs), [`CmdResult`](../../cmd-mcp/src/lib.rs)
 - **Tests:** [`real_cargo_mcp_fmt_check_preserves_failure_stdout`](../../cargo-mcp/tests/e2e_fmt_failure.rs)
 
 #### Scenario: (CARGO-001-f) Valid cwd is canonicalized and used as child working directory

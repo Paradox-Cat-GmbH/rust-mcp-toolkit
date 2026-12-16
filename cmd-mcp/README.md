@@ -97,6 +97,12 @@ protocol and diagnostic limits are separate safety controls. These byte/result
 ceilings are not a process-RSS limit: active buffers, decoding, parsed values
 and serialization scratch also use memory.
 
+Adapters can additionally bound the result's encoded MCP text field for a
+smaller client framing limit. [OpenCode MCP](../opencode-mcp/README.md#response-bounds)
+uses this to stay below its client's 16 MiB message limit, accounting for JSON
+escaping and response-envelope space while retaining explicit incomplete tails.
+This does not lower the shared capture or other adapters' default result limits.
+
 Build or check it through the workspace, for example `cargo check -p cmd-mcp`.
 
 ## Server arguments

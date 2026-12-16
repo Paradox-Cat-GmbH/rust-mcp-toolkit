@@ -19,7 +19,7 @@ also reused by GitHub's custom HTTP transport and Herdr.
 | [CMD-002 Canonical cwd resolution](#requirement-cmd-002-canonical-cwd-resolution) | 4 |
 | [CMD-003 CmdResult envelope and concurrent capture](#requirement-cmd-003-cmdresult-envelope-and-concurrent-capture) | 5 |
 | [CMD-004 Complete public tool surface](#requirement-cmd-004-complete-public-tool-surface) | 1 |
-| [CMD-005 Finite response limits with tail](#requirement-cmd-005-finite-response-limits-with-tail) | 6 |
+| [CMD-005 Finite response limits with tail](#requirement-cmd-005-finite-response-limits-with-tail) | 7 |
 | [CMD-006 Unmodified text output](#requirement-cmd-006-unmodified-text-output) | 1 |
 | [CMD-007 Nonblocking progress notifications](#requirement-cmd-007-nonblocking-progress-notifications) | 3 |
 | [CMD-008 Timeout kill and reap](#requirement-cmd-008-timeout-kill-and-reap) | 3 |
@@ -112,31 +112,31 @@ may fail after a zero process exit.
 #### Scenario: (CMD-003-a) Successful command returns full envelope
 - **WHEN** a child exits zero after writing both streams
 - **THEN** the result contains its exit code and both complete text streams
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs)
 
 #### Scenario: (CMD-003-b) Concurrent streams do not deadlock
 - **WHEN** a child writes more than pipe capacity to both streams
 - **THEN** execution completes and both streams are captured
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs)
 
 #### Scenario: (CMD-003-c) Non-zero exit keeps stderr out of the error string
 - **WHEN** a child writes both streams and exits 42
 - **THEN** the result preserves both streams and a short exit summary
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`process_errors`](../../cmd-mcp/tests/complete_output.rs)
 
 #### Scenario: (CMD-003-d) Spawn failure is reported
 - **WHEN** the executable cannot be spawned
 - **THEN** the result has an explicit error without an exit code
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`process_errors`](../../cmd-mcp/tests/complete_output.rs)
 
 #### Scenario: (CMD-003-e) Failed stdout-only command preserves stdout
 - **WHEN** a child writes stdout only and exits nonzero
 - **THEN** stdout remains complete and empty stderr is omitted
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`real_cargo_mcp_fmt_check_preserves_failure_stdout`](../../cargo-mcp/tests/e2e_fmt_failure.rs)
 
 ### Requirement: CMD-004 Complete public tool surface
@@ -171,6 +171,14 @@ scratch memory are additional but finite; completed output is not retained.
 Successful REST bodies use the same 64 MiB raw-byte ceiling and return a
 redacted diagnostic tail on overflow. Smaller internal protocol/error-body
 bounds remain security controls, not presentation limits.
+
+An adapter MAY enforce a smaller transport-compatible response budget without
+changing the shared raw capture or default application-result ceilings. Such
+a budget SHALL count the result's encoding inside the MCP JSON text field,
+including both JSON escaping layers in codemode, and reserve space for the
+response envelope. Transport overflow SHALL preserve an explicit incomplete
+error and available UTF-8-safe stream tails; content fitting the transport
+budget SHALL remain complete.
 
 #### Scenario: (CMD-005-a) Capture overflow includes the tail
 - **WHEN** a child emits more than 64 MiB
@@ -208,6 +216,12 @@ bounds remain security controls, not presentation limits.
 - **Implementation:** [`serialize_execution`](../../cmd-mcp/src/output.rs)
 - **Tests:** none
 
+#### Scenario: (CMD-005-g) Adapter transport framing limits count encoding layers
+- **WHEN** an OpenCode native result fits the shared capture ceiling but its direct or codemode MCP response exceeds the client's 16 MiB framing budget, including JSON escaping and envelope overhead
+- **THEN** the adapter returns a bounded incomplete error with available stream tails and honest exit diagnostics, fitting results remain intact, and a subsequent request succeeds on the same connection
+- **Implementation:** [bounded result serialization](../../cmd-mcp/src/output.rs), [OpenCode MCP adapter](../../opencode-mcp/src/mcp.rs)
+- **Tests:** [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs)
+
 ### Requirement: CMD-006 Unmodified text output
 Below the safety ceiling, text SHALL NOT be split into presentation chunks,
 reformatted, shortened, or decorated with part markers. Unicode, control
@@ -216,7 +230,7 @@ characters and long lines SHALL survive MCP transport encoding and decoding.
 #### Scenario: (CMD-006-a) Long Unicode and escaped lines remain complete
 - **WHEN** a child emits long Unicode lines and escape-heavy text
 - **THEN** decoded output equals the original text without chunk markers
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs)
 
 ### Requirement: CMD-007 Nonblocking progress notifications
@@ -228,13 +242,13 @@ capture or extending the deadline. Without a token no notifications are sent.
 #### Scenario: (CMD-007-a) Progress notifications arrive before the result
 - **WHEN** a long-running child emits output with a progress token
 - **THEN** increasing meaningful updates arrive before the result
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`real_cargo_mcp_reports_progress_before_success`](../../cargo-mcp/tests/e2e_progress_timeout.rs)
 
 #### Scenario: (CMD-007-b) Stalled peer does not stall capture
 - **WHEN** delivery blocks while output is produced
 - **THEN** capture continues without waiting for delivery
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** none
 
 #### Scenario: (CMD-007-c) No token means no notifications
@@ -253,19 +267,19 @@ Cancellation kills the direct child via kill-on-drop.
 #### Scenario: (CMD-008-a) Deadline expiry reports the configured timeout
 - **WHEN** a child exceeds its deadline
 - **THEN** the result reports timed_out and includes available partial text
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** [`timeout_includes_partial_text`](../../cmd-mcp/tests/complete_output.rs), [`real_cargo_mcp_returns_configured_timeout`](../../cargo-mcp/tests/e2e_progress_timeout.rs)
 
 #### Scenario: (CMD-008-b) Drain-phase deadline is separate
 - **WHEN** a descendant keeps a pipe open after the child exits
 - **THEN** deadline expiry identifies output draining and preserves partial text
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** none
 
 #### Scenario: (CMD-008-c) Cancellation kills the child
 - **WHEN** an active request is cancelled
 - **THEN** the direct child is killed
-- **Implementation:** [`run_cmd`](../../cmd-mcp/src/output.rs)
+- **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
 - **Tests:** none
 
 ### Requirement: CMD-009 Bounded protocol capture

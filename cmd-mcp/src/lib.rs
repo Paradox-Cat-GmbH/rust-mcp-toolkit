@@ -18,6 +18,7 @@ use tokio::process::Command;
 mod cli_args;
 mod cli_cancel;
 mod cli_wrapper;
+mod command_output;
 mod http;
 pub use cli_cancel::{cancellable_cli, cli_cancelled};
 pub use http::apply_request_policy;
@@ -25,8 +26,9 @@ mod output;
 mod rest_tools;
 pub use cli_args::{CatalogArgs, add_cli_examples, query_values};
 pub use cli_wrapper::{CliCommandRequest, CliWrapper, emit_cli_output, inherited_directory};
+pub use command_output::{run_cmd, run_cmd_with_stdin};
 pub use output::{
-    OUTPUT_LIMIT, ResponseTail, run_cmd, run_cmd_with_stdin, serialize_cli_error,
+    OUTPUT_LIMIT, ResponseTail, bound_mcp_execution_for_mode, serialize_cli_error,
     serialize_cli_structured, serialize_execution, serialize_execution_for_mode,
     serialize_json_execution, serialize_json_value, serialize_structured,
     serialize_structured_error,
