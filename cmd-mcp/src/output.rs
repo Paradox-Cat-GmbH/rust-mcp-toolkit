@@ -1,11 +1,6 @@
 //! Complete results with bounded active capture. Completed output is not stored.
-use super::{CallTimer, CmdResult, ProgressReporter, ToolMode, checked_command_deadline};
+use super::{CmdResult, ToolMode};
 use std::collections::VecDeque;
-use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 /// Maximum combined captured bytes and maximum serialized application result.
 pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
@@ -92,7 +87,7 @@ impl ResponseTail {
 /// the budget equally; either can use the other's spare capacity. Eviction is
 /// at UTF-8 boundaries, not through a valid scalar's continuation bytes.
 #[derive(Default)]
-struct Capture {
+pub(super) struct Capture {
     stdout: VecDeque<u8>,
     stderr: VecDeque<u8>,
     overflow: bool,
@@ -114,7 +109,7 @@ fn strip_continuations(bytes: &mut VecDeque<u8>) {
 }
 
 impl Capture {
-    fn push(&mut self, stderr: bool, bytes: &[u8]) {
+    pub(super) fn push(&mut self, stderr: bool, bytes: &[u8]) {
         let (current, other) = if stderr {
             (&mut self.stderr, &mut self.stdout)
         } else {
@@ -132,7 +127,7 @@ impl Capture {
         }
     }
 
-    fn finish(self, mut result: CmdResult) -> CmdResult {
+    pub(super) fn finish(self, mut result: CmdResult) -> CmdResult {
         let stdout: Vec<u8> = self.stdout.into_iter().collect();
         let stderr: Vec<u8> = self.stderr.into_iter().collect();
         if !stdout.is_empty() {
@@ -149,7 +144,13 @@ impl Capture {
 }
 
 fn mark_overflow(result: &mut CmdResult) {
-    let message = "Output exceeds 64 MiB; incomplete result contains the available tail";
+    mark_limit(
+        result,
+        "Output exceeds 64 MiB; incomplete result contains the available tail",
+    );
+}
+
+fn mark_limit(result: &mut CmdResult, message: &str) {
     if !result
         .error
         .as_deref()
@@ -180,6 +181,8 @@ enum ResultFormat {
     Text,
     Structured,
     Json,
+    McpText,
+    McpJson,
 }
 
 impl ResultFormat {
@@ -187,6 +190,16 @@ impl ResultFormat {
         match self {
             Self::Text => text.len(),
             Self::Json => escaped_size(text),
+            Self::McpText => escaped_size(text),
+            Self::McpJson => text
+                .chars()
+                .map(|c| match c {
+                    '"' | '\\' => 4,
+                    '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 3,
+                    c if c <= '\u{1f}' => 7,
+                    c => c.len_utf8(),
+                })
+                .sum(),
             // Initial estimate only: actual YAML emission is authoritative below.
             Self::Structured => {
                 escaped_size(text) + 2 * text.bytes().filter(|&b| b == b'\n').count()
@@ -196,8 +209,8 @@ impl ResultFormat {
 
     fn entry_overhead(self) -> usize {
         match self {
-            Self::Text => 0,
-            Self::Structured | Self::Json => 16,
+            Self::Text | Self::McpText => 0,
+            Self::Structured | Self::Json | Self::McpJson => 16,
         }
     }
 
@@ -205,7 +218,7 @@ impl ResultFormat {
         if matches!(self, Self::Structured) {
             return serde_yaml_ng::to_writer(writer, result).map_err(std::io::Error::other);
         }
-        if matches!(self, Self::Json) {
+        if matches!(self, Self::Json | Self::McpJson) {
             return serde_json::to_writer(writer, result).map_err(std::io::Error::other);
         }
         let exit_code = result.exit_code.map(|code| code.to_string());
@@ -233,6 +246,55 @@ impl ResultFormat {
             }
         }
         Ok(())
+    }
+
+    fn measure(self, result: &CmdResult) -> usize {
+        // MCP embeds the rendered result as a JSON string. Count its outer
+        // escaping as the renderer writes, without allocating a second copy.
+        struct Counter {
+            size: usize,
+            escape: bool,
+        }
+        impl std::io::Write for Counter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let size = if self.escape {
+                    bytes
+                        .iter()
+                        .map(|byte| match byte {
+                            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                            0..=31 => 6,
+                            _ => 1,
+                        })
+                        .sum()
+                } else {
+                    bytes.len()
+                };
+                self.size = self.size.saturating_add(size);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let escape = matches!(self, Self::McpText | Self::McpJson);
+        let mut counter = Counter {
+            size: if escape { 2 } else { 0 },
+            escape,
+        };
+        self.write(&mut counter, result)
+            .expect("result size measurement");
+        counter.size
+    }
+
+    fn mark_overflow(self, result: &mut CmdResult) {
+        if matches!(self, Self::McpText | Self::McpJson) {
+            mark_limit(
+                result,
+                "MCP response exceeds 16 MiB; incomplete result contains the available tail",
+            );
+        } else {
+            mark_overflow(result);
+        }
     }
 }
 
@@ -280,6 +342,22 @@ pub fn serialize_execution_for_mode(result: CmdResult, mode: ToolMode) -> String
     }
 }
 
+/// Bound the JSON-encoded MCP text content before determining call success.
+/// The caller supplies a budget large enough for result metadata and reserves
+/// additional space for the surrounding protocol envelope.
+pub fn bound_mcp_execution_for_mode(
+    mut result: CmdResult,
+    mode: ToolMode,
+    max_json_string_bytes: usize,
+) -> CmdResult {
+    let format = match mode {
+        ToolMode::Direct => ResultFormat::McpText,
+        ToolMode::Codemode => ResultFormat::McpJson,
+    };
+    bound_result(&mut result, format, max_json_string_bytes);
+    result
+}
+
 /// Preserve structured adapter failure causes when large diagnostics need tails.
 pub fn serialize_structured_error(error: impl Into<String>) -> String {
     serialize_response(CmdResult::err(error), ResultFormat::Structured)
@@ -296,31 +374,24 @@ fn serialize_response_with_limit(
     format: ResultFormat,
     limit: usize,
 ) -> String {
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
+    bound_result(&mut result, format, limit);
+    let mut bytes = Vec::new();
     format
-        .write(&mut counter, &result)
-        .expect("result size measurement");
-    let size = counter.0;
+        .write(&mut bytes, &result)
+        .expect("result serialization");
+    String::from_utf8(bytes).expect("result text is UTF-8")
+}
+
+fn bound_result(result: &mut CmdResult, format: ResultFormat, limit: usize) {
+    let size = format.measure(result);
     if size > limit {
-        mark_overflow(&mut result);
+        format.mark_overflow(result);
         // Large REST failure tails belong in output, not unbounded metadata.
         // Keep the full tail eligible for the response budget rather than
         // silently applying a smaller diagnostic presentation limit.
-        if result
-            .error
-            .as_ref()
-            .is_some_and(|error| error.len() > 64 * 1024)
-        {
+        if result.error.as_ref().is_some_and(|error| {
+            error.len() > 64 * 1024 || format.text_size(error).saturating_add(1024) > limit
+        }) {
             let diagnostic = result.error.take().unwrap();
             // Preserve the failure cause in metadata even when its large body
             // must move to the tail-bearing stream and lose its prefix.
@@ -334,7 +405,7 @@ fn serialize_response_with_limit(
                     .collect(),
             );
             result.stderr.push(diagnostic);
-            mark_overflow(&mut result);
+            format.mark_overflow(result);
         }
         let stream_size = |stream: &[String]| {
             stream
@@ -348,11 +419,7 @@ fn serialize_response_with_limit(
             status: result.status.take(),
             ..CmdResult::default()
         };
-        let mut counter = Counter(0);
-        format
-            .write(&mut counter, &metadata)
-            .expect("metadata size measurement");
-        let overhead = counter.0 + 64;
+        let overhead = format.measure(&metadata) + 64;
         result.error = metadata.error;
         result.status = metadata.status;
         let mut available = limit.saturating_sub(overhead);
@@ -364,26 +431,18 @@ fn serialize_response_with_limit(
                 .max(available.saturating_sub(stdout));
             keep_tail(&mut result.stderr, err_budget, format);
             keep_tail(&mut result.output, available - err_budget, format);
-            let mut actual = Counter(0);
-            format
-                .write(&mut actual, &result)
-                .expect("final size measurement");
-            if actual.0 <= limit {
+            let actual = format.measure(result);
+            if actual <= limit {
                 break;
             }
             // YAML may escape DEL/C1 controls or change scalar style. Adjust
             // against its actual bytes, never a JSON-derived escape estimate.
             // The margin ensures strict progress while retaining UTF-8 tails.
             available = ((available as u128 * limit.saturating_sub(overhead) as u128)
-                / actual.0 as u128) as usize;
+                / actual as u128) as usize;
             available = available.saturating_sub(64);
         }
     }
-    let mut bytes = Vec::new();
-    format
-        .write(&mut bytes, &result)
-        .expect("result serialization");
-    String::from_utf8(bytes).expect("result text is UTF-8")
 }
 
 /// Render already-redacted structured values as readable YAML text. Multiline
@@ -456,145 +515,4 @@ pub fn serialize_cli_error(error: impl Into<String>) -> String {
         },
         cli_output_limit(),
     )
-}
-
-/// Execute once with closed stdin and concurrently drain both pipes. A deadline
-/// covers both child and inherited pipes; cancellation kills the direct child.
-pub async fn run_cmd(
-    cmd: &mut Command,
-    prefix: &'static str,
-    tool_name: &str,
-    timeout: Duration,
-    progress: Option<Arc<dyn ProgressReporter>>,
-) -> CmdResult {
-    run_cmd_with_stdin(cmd, prefix, tool_name, timeout, progress, Stdio::null()).await
-}
-
-/// Execute a server-owned CLI with trusted stdin (for an inherited directory
-/// capability). Ordinary command wrappers continue to use closed stdin.
-pub async fn run_cmd_with_stdin(
-    cmd: &mut Command,
-    prefix: &'static str,
-    tool_name: &str,
-    timeout: Duration,
-    progress: Option<Arc<dyn ProgressReporter>>,
-    stdin: Stdio,
-) -> CmdResult {
-    let _timer = CallTimer::new(prefix, &format!("{tool_name}.run_cmd"));
-    let deadline = match checked_command_deadline(timeout) {
-        Ok(deadline) => deadline,
-        Err(error) => return CmdResult::err(format!("Invalid timeout for {tool_name}: {error}")),
-    };
-    let mut child = match cmd
-        .kill_on_drop(true)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => return CmdResult::err(format!("Failed to execute {tool_name}: {error}")),
-    };
-    let mut capture = Capture::default();
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let mut out_buf = [0; 8192];
-    let mut err_buf = [0; 8192];
-    let mut out_done = false;
-    let mut err_done = false;
-    let mut exited = false;
-    let mut result = CmdResult::default();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(super::PROGRESS_CHANNEL_CAPACITY);
-    let progress_task = progress.map(|reporter| {
-        tokio::spawn(async move {
-            let mut count = 0;
-            while let Some(message) = rx.recv().await {
-                count += 1;
-                reporter.notify_progress(count as f64, message).await;
-            }
-        })
-    });
-    struct Delivery(Option<tokio::task::JoinHandle<()>>);
-    impl Drop for Delivery {
-        fn drop(&mut self) {
-            if let Some(task) = &self.0 {
-                task.abort();
-            }
-        }
-    }
-    let _delivery = Delivery(progress_task);
-    let drained = tokio::time::timeout_at(deadline, async {
-        while !exited || !out_done || !err_done {
-            tokio::select! {
-                status = child.wait(), if !exited => {
-                    exited = true;
-                    match status {
-                        Ok(status) => {
-                            result.exit_code = status.code();
-                            if !status.success() {
-                                result.error = Some(match status.code() {
-                                    Some(code) => format!("{tool_name} failed (exit {code})"),
-                                    None => format!("{tool_name} terminated by signal"),
-                                });
-                                if status.code().is_none() { result.status = Some("signaled".into()); }
-                            }
-                        }
-                        Err(error) => {
-                            result.status = Some("wait_failed".into());
-                            result.error = Some(format!("Failed to wait for {tool_name}: {error}"));
-                        }
-                    }
-                }
-                read = stdout.read(&mut out_buf), if !out_done => {
-                    accept(read, false, &out_buf, &mut out_done, &mut capture, &mut result, &tx);
-                }
-                read = stderr.read(&mut err_buf), if !err_done => {
-                    accept(read, true, &err_buf, &mut err_done, &mut capture, &mut result, &tx);
-                }
-            }
-        }
-    }).await;
-    if drained.is_err() {
-        result.status = Some("timed_out".into());
-        result.error = Some(if exited {
-            format!(
-                "{tool_name} timed out while draining output after {} seconds; output is incomplete",
-                timeout.as_secs()
-            )
-        } else {
-            format!(
-                "{tool_name} timed out after {} seconds; output is incomplete",
-                timeout.as_secs()
-            )
-        });
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    }
-    capture.finish(result)
-}
-
-fn accept(
-    read: std::io::Result<usize>,
-    stderr: bool,
-    buffer: &[u8],
-    done: &mut bool,
-    capture: &mut Capture,
-    result: &mut CmdResult,
-    progress: &tokio::sync::mpsc::Sender<String>,
-) {
-    match read {
-        Ok(0) => *done = true,
-        Ok(count) => {
-            capture.push(stderr, &buffer[..count]);
-            let _ =
-                progress.try_send(String::from_utf8_lossy(&buffer[..count.min(1500)]).into_owned());
-        }
-        Err(error) => {
-            *done = true;
-            result.status = Some("capture_failed".into());
-            result.error = Some(format!(
-                "Output capture failed; output is incomplete: {error}"
-            ));
-        }
-    }
 }

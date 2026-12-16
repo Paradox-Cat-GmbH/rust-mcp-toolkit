@@ -15,6 +15,10 @@ use rmcp::{
 use serde_json::json;
 use std::time::Duration;
 
+// OpenCode reads one JSON-RPC line at a time with a 16 MiB limit. Leave room
+// for the content wrapper and protocol envelope beyond the encoded text.
+const MCP_TEXT_LIMIT: usize = 16 * 1024 * 1024 - 1024;
+
 pub(super) async fn serve(timeout: Duration, tool_mode: cmd_mcp::ToolMode) -> anyhow::Result<()> {
     McpServer::new(timeout, tool_mode)?
         .serve(stdio())
@@ -76,15 +80,27 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
         if !self.tools.iter().any(|tool| tool.name.as_ref() == name) {
+            let name: String = name.chars().take(128).collect();
             return Err(ErrorData::new(
                 ErrorCode(-32601),
                 format!("Unknown OpenCode tool {name}"),
                 None,
             ));
+        }
+        let id_size = serde_json::to_vec(&context.id)
+            .expect("request ID serialization")
+            .len();
+        let text_limit = MCP_TEXT_LIMIT.saturating_sub(id_size);
+        if text_limit < 8 * 1024 {
+            return Ok(tool_error(cmd_mcp::serialize_execution_for_mode(
+                cmd_mcp::CmdResult::err("MCP request ID leaves insufficient response space"),
+                self.tool_mode,
+            ))
+            .into());
         }
         let arguments = match request.arguments {
             Some(arguments) => serde_json::to_value(arguments).map_err(|error| {
@@ -118,6 +134,8 @@ impl ServerHandler for McpServer {
                 })
             }
             Ok(CommandResponse::Executed(output)) => {
+                let output =
+                    cmd_mcp::bound_mcp_execution_for_mode(output, self.tool_mode, text_limit);
                 let success = output.is_success();
                 let text = cmd_mcp::serialize_execution_for_mode(output, self.tool_mode);
                 if success {
@@ -126,14 +144,26 @@ impl ServerHandler for McpServer {
                     tool_error(text)
                 }
             }
-            Err(error) => tool_error(if self.tool_mode == cmd_mcp::ToolMode::Direct {
-                error
-            } else {
-                cmd_mcp::serialize_execution_for_mode(
-                    cmd_mcp::CmdResult::err(error),
-                    self.tool_mode,
-                )
-            }),
+            Err(error) => {
+                if self.tool_mode == cmd_mcp::ToolMode::Direct
+                    && serde_json::to_vec(&error)
+                        .expect("error serialization")
+                        .len()
+                        <= text_limit
+                {
+                    tool_error(error)
+                } else {
+                    let result = cmd_mcp::bound_mcp_execution_for_mode(
+                        cmd_mcp::CmdResult::err(error),
+                        self.tool_mode,
+                        text_limit,
+                    );
+                    tool_error(cmd_mcp::serialize_execution_for_mode(
+                        result,
+                        self.tool_mode,
+                    ))
+                }
+            }
         };
         Ok(result.into())
     }

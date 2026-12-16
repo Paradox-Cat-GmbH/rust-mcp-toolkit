@@ -28,6 +28,7 @@ use tokio::{
 type Client = RunningService<RoleClient, ()>;
 
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MCP_FRAME_LIMIT: usize = 16 * 1024 * 1024;
 
 struct RawStdioClient {
     child: Child,
@@ -69,7 +70,8 @@ impl RawStdioClient {
     }
 
     async fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Value {
-        let id = self.next_id;
+        // Exercise envelope accounting beyond the usual short numeric client IDs.
+        let id = format!("{}:{}", self.next_id, "request-id-".repeat(1024));
         self.next_id += 1;
         self.send_message(json!({
             "jsonrpc":"2.0",
@@ -79,16 +81,32 @@ impl RawStdioClient {
         }))
         .await;
 
-        let mut line = String::new();
-        let bytes = tokio::time::timeout(timeout, self.stdout.read_line(&mut line))
+        let line = tokio::time::timeout(timeout, self.read_frame())
             .await
-            .expect("raw MCP response timeout")
-            .expect("read raw MCP response");
-        assert_ne!(bytes, 0, "production MCP stdio closed before responding");
-        let response: Value = serde_json::from_str(&line)
+            .expect("raw MCP response timeout");
+        let response: Value = serde_json::from_slice(&line)
             .unwrap_or_else(|error| panic!("invalid raw MCP response: {error}"));
         assert_eq!(response["id"], id);
         response
+    }
+
+    async fn read_frame(&mut self) -> Vec<u8> {
+        let mut frame = Vec::new();
+        loop {
+            let bytes = self.stdout.fill_buf().await.expect("read MCP stdout");
+            assert!(!bytes.is_empty(), "MCP stdio closed before responding");
+            let boundary = bytes.iter().position(|&byte| byte == b'\n');
+            let consumed = boundary.map_or(bytes.len(), |index| index + 1);
+            assert!(
+                frame.len() + consumed < MCP_FRAME_LIMIT,
+                "MCP server wrote 16 MiB to stdout without a safe message boundary"
+            );
+            frame.extend_from_slice(&bytes[..consumed]);
+            self.stdout.consume(consumed);
+            if boundary.is_some() {
+                return frame;
+            }
+        }
     }
 
     async fn notify_initialized(&mut self) {
@@ -787,57 +805,204 @@ async fn session_reads_forward_native_argv_and_full_export() {
 // Incomplete native output fails without retrying the read.
 // Scenario: (DISPATCH-011-g) | specs/opencode-mcp/spec.md#scenario-oversized-session-export-reports-incomplete-without-retry
 // The output-limit cause and incomplete status remain explicit and the native export is invoked once.
-// Proves: the production MCP wrapper reports the shared output-limit cause and incomplete status for an oversized fake export, respects the response bound, and does not retry the native command.
-// Flow: create a synthetic export larger than the production output limit, start the production stdio binary with the controlled fake `opencode` CLI pointed at that file, request one sanitized session export, assert the MCP error names the limit and incomplete result, assert serialized text remains within the limit and exact native argv appears once, then close stdio and discard the fixture.
+// Proves: the production MCP wrapper preserves the shared capture-limit cause, also enforces the smaller wire limit in both modes, and does not retry the native command.
+// Flow: create an export larger than the production capture limit, start each stdio tool mode with the fake native CLI, request one sanitized export through a 16-MiB bounded frame reader, inspect the capture and transport causes and incomplete status, issue a successful session list, verify exactly one export invocation, then close and discard fixtures.
 #[tokio::test]
 async fn oversized_session_export_reports_incomplete_without_retry() {
-    let harness = Harness::new(true);
-    let export_file = harness.write_large_native_export(cmd_mcp::OUTPUT_LIMIT + 4);
-    assert_eq!(
-        std::fs::metadata(&export_file).unwrap().len(),
-        (cmd_mcp::OUTPUT_LIMIT + 4) as u64
-    );
-    let export_file = export_file.to_string_lossy().into_owned();
-    let mut command = harness.mcp_command(Some(30));
-    command.env("FAKE_EXPORT_FILE", &export_file);
-    let mut client = RawStdioClient::start(command).await;
-    let response = client
-        .request(
-            "tools/call",
-            json!({
-                "name":"opencode_command",
-                "arguments":{"args":["session", "export", "oversized-session-id", "--sanitize"]}
-            }),
-            Duration::from_secs(120),
-        )
-        .await;
-    assert!(is_tool_error(&response), "oversized export succeeded");
-    let text = response
-        .pointer("/result/content/0/text")
-        .and_then(Value::as_str)
-        .expect("bounded command error text");
-    assert!(
-        text.contains("Output exceeds 64 MiB"),
-        "missing limit cause"
-    );
-    assert!(
-        text.contains("output_limit_exceeded"),
-        "missing output status"
-    );
-    assert!(
-        text.contains("incomplete"),
-        "missing incomplete-result cause"
-    );
-    assert!(
-        text.len() <= cmd_mcp::OUTPUT_LIMIT,
-        "serialized response exceeds the shared limit: {} bytes",
-        text.len()
-    );
-    assert_native_calls(
-        &harness.native_calls(),
-        &[&["session", "export", "oversized-session-id", "--sanitize"]],
-    );
-    client.close().await;
+    for mode in ["direct", "codemode"] {
+        let harness = Harness::new(true);
+        let export_file = harness.write_large_native_export(cmd_mcp::OUTPUT_LIMIT + 4);
+        assert_eq!(
+            std::fs::metadata(&export_file).unwrap().len(),
+            (cmd_mcp::OUTPUT_LIMIT + 4) as u64
+        );
+        let mut command = harness.mcp_command(Some(30));
+        command
+            .args(["--tool-mode", mode])
+            .env("FAKE_EXPORT_FILE", &export_file);
+        let mut client = RawStdioClient::start(command).await;
+        let (name, arguments) = if mode == "direct" {
+            (
+                "opencode_command",
+                json!({"args":["session", "export", "oversized-session-id", "--sanitize"]}),
+            )
+        } else {
+            (
+                "opencode_session_export",
+                json!({"id":"oversized-session-id", "sanitize":true}),
+            )
+        };
+        let response = client
+            .request(
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+                Duration::from_secs(120),
+            )
+            .await;
+        assert!(is_tool_error(&response), "oversized export succeeded");
+        let text = tool_text(&response);
+        assert!(
+            text.contains("Output exceeds 64 MiB"),
+            "missing capture cause"
+        );
+        assert!(
+            text.contains("MCP response exceeds 16 MiB"),
+            "missing transport cause"
+        );
+        assert!(
+            text.contains("output_limit_exceeded"),
+            "missing output status"
+        );
+        assert!(
+            text.contains("incomplete"),
+            "missing incomplete-result cause"
+        );
+        if mode == "codemode" {
+            serde_json::from_str::<cmd_mcp::CmdResult>(&text).unwrap();
+        }
+        let (name, arguments) = if mode == "direct" {
+            ("opencode_command", json!({"args":["session", "list"]}))
+        } else {
+            ("opencode_session_list", json!({}))
+        };
+        let subsequent = client
+            .request(
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+                MCP_REQUEST_TIMEOUT,
+            )
+            .await;
+        assert!(
+            !is_tool_error(&subsequent),
+            "connection unusable after capture overflow"
+        );
+        assert_native_calls(
+            &harness.native_calls(),
+            &[
+                &["session", "export", "oversized-session-id", "--sanitize"],
+                &["session", "list"],
+            ],
+        );
+        client.close().await;
+    }
+}
+
+// Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary
+// OpenCode responses respect the client's finite MCP framing budget without losing the connection.
+// Scenario: (DISPATCH-011-h) | specs/opencode-mcp/spec.md#scenario-mcp-response-framing-limit-preserves-the-connection
+// Direct and codemode oversized or escape-expanded exports fail explicitly with useful tails, while fitting exports remain complete and later calls succeed.
+// Requirement: (CMD-005) | specs/cmd/spec.md#requirement-cmd-005-finite-response-limits-with-tail
+// An adapter's lower transport budget includes every encoding layer without changing default capture limits.
+// Scenario: (CMD-005-g) | specs/cmd/spec.md#scenario-adapter-transport-framing-limits-count-encoding-layers
+// The OpenCode production boundary accounts for direct and nested JSON encoding, preserves incomplete diagnostic tails, and remains usable.
+// Proves: the actual production stdio frames fit a 16-MiB client reader, count both JSON encoding layers, preserve stream identities and native exit diagnostics, and leave the session usable without retrying exports.
+// Flow: start both server modes with a fake native CLI, export fitting, oversized, escape-heavy and dual-stream failing histories through a bounded frame reader, inspect decoded results and tails, perform a successful session list after each export, verify exact native invocations, then close and discard fixtures.
+#[tokio::test]
+async fn mcp_frame_limit_returns_incomplete_and_keeps_connection() {
+    for mode in ["direct", "codemode"] {
+        for case in ["fitting", "oversized", "escaped", "dual-stream"] {
+            let harness = Harness::new(true);
+            let output = match case {
+                "fitting" => "x".repeat(15 * 1024 * 1024),
+                "escaped" => "\u{1}\\\"\n🙂".repeat(10 * 1024 * 1024 / 8),
+                _ => "x".repeat(17 * 1024 * 1024),
+            } + "stdout-tail-🙂";
+            if case == "escaped" {
+                assert!(output.len() < MCP_FRAME_LIMIT);
+            }
+            let export_file = harness.write_native_export(&output);
+            let mut command = harness.mcp_command(Some(30));
+            command
+                .args(["--tool-mode", mode])
+                .env("FAKE_EXPORT_FILE", &export_file);
+            if case == "dual-stream" {
+                let stderr_file = harness.working_directory().join("native-stderr.txt");
+                std::fs::write(
+                    &stderr_file,
+                    "e".repeat(17 * 1024 * 1024) + "stderr-tail-🙂",
+                )
+                .unwrap();
+                command
+                    .env("FAKE_EXPORT_STDERR_FILE", stderr_file)
+                    .env("FAKE_EXPORT_EXIT", "23");
+            }
+            let mut client = RawStdioClient::start(command).await;
+            let (name, arguments) = if mode == "direct" {
+                (
+                    "opencode_command",
+                    json!({"args":["session", "export", "frame-session", "--sanitize"]}),
+                )
+            } else {
+                (
+                    "opencode_session_export",
+                    json!({"id":"frame-session", "sanitize":true}),
+                )
+            };
+            let response = client
+                .request(
+                    "tools/call",
+                    json!({"name":name,"arguments":arguments}),
+                    Duration::from_secs(120),
+                )
+                .await;
+            let text = tool_text(&response);
+            let decoded = if mode == "codemode" {
+                Some(serde_json::from_str::<cmd_mcp::CmdResult>(&text).unwrap())
+            } else {
+                None
+            };
+            if case == "fitting" {
+                assert!(!is_tool_error(&response), "fitting export failed");
+                let stdout = decoded
+                    .as_ref()
+                    .map_or_else(|| command_stdout(&text), |result| result.output[0].as_str());
+                assert!(stdout == output, "fitting native export was modified");
+            } else {
+                assert!(is_tool_error(&response), "oversized export succeeded");
+                assert!(text.contains("MCP response exceeds 16 MiB"));
+                assert!(text.contains("output_limit_exceeded"));
+                assert!(text.contains("incomplete"));
+                assert!(text.contains("stdout-tail-🙂"));
+                assert!(!text.contains('\u{fffd}'), "tail split a UTF-8 scalar");
+                if case == "dual-stream" {
+                    assert!(text.contains("stderr-tail-🙂"));
+                    if let Some(result) = &decoded {
+                        assert_eq!(result.exit_code, Some(23));
+                        assert!(result.stderr[0].ends_with("stderr-tail-🙂"));
+                        assert!(result.output[0].ends_with("stdout-tail-🙂"));
+                    } else {
+                        assert!(text.contains("exit_code: 23"));
+                        assert!(text.contains("\n\nstderr:\n"));
+                    }
+                }
+            }
+            let (name, arguments) = if mode == "direct" {
+                ("opencode_command", json!({"args":["session", "list"]}))
+            } else {
+                ("opencode_session_list", json!({}))
+            };
+            let subsequent = client
+                .request(
+                    "tools/call",
+                    json!({"name":name,"arguments":arguments}),
+                    MCP_REQUEST_TIMEOUT,
+                )
+                .await;
+            assert!(
+                !is_tool_error(&subsequent),
+                "connection unusable after export"
+            );
+            assert!(tool_text(&subsequent).contains("fake native stdout"));
+            assert_native_calls(
+                &harness.native_calls(),
+                &[
+                    &["session", "export", "frame-session", "--sanitize"],
+                    &["session", "list"],
+                ],
+            );
+            client.close().await;
+        }
+    }
 }
 
 // Requirement: (DISPATCH-011) | specs/opencode-mcp/spec.md#requirement-dispatch-011-closed-synchronous-native-command-boundary

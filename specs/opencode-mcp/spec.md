@@ -19,7 +19,7 @@ contain sensitive conversation and workspace data, so clients must be trusted.
 | [DISPATCH-001 Controller-driven MCP boundary](#requirement-dispatch-001-controller-driven-mcp-boundary) | 3 |
 | [DISPATCH-005 Native session inspection](#requirement-dispatch-005-native-session-inspection) | 2 |
 | [DISPATCH-008 No client orchestration or custom persistence](#requirement-dispatch-008-no-client-orchestration-or-custom-persistence) | 2 |
-| [DISPATCH-011 Closed synchronous native command boundary](#requirement-dispatch-011-closed-synchronous-native-command-boundary) | 6 |
+| [DISPATCH-011 Closed synchronous native command boundary](#requirement-dispatch-011-closed-synchronous-native-command-boundary) | 7 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -81,7 +81,7 @@ The wrapper SHALL perform work only in response to an explicit command request. 
 
 ### Requirement: DISPATCH-011 Closed synchronous native command boundary
 
-The startup product options SHALL be `--timeout-seconds` (default 300 seconds, range 1 through 1800) and `--tool-mode <direct|codemode>` as specified by CMD-017; `--write` and other unknown startup arguments SHALL be rejected. The wrapper SHALL invoke the fixed `opencode` executable from `PATH` directly with a process argument vector, inherit its environment, and SHALL NOT use a shell, direct HTTP API, custom server URL/password handling, or sibling CLI resolution. The optional request `cwd` SHALL be canonicalized and used for both the child's working directory and `PWD`. The command grammar SHALL allow only offline `--help` and native session listing/export as defined in DISPATCH-005. Unknown commands and options (including `run`), short/combined/equals forms, missing or flag-like scalar values, extra positionals, and NUL bytes SHALL be rejected before process launch. Accepted native commands SHALL return the shared bounded `CmdResult` with exit status and diagnostics. Native output exceeding the shared command-result limit SHALL produce an incomplete error response within the response ceiling. The wrapper SHALL never retry a failed, timed-out, or output-limited command.
+The startup product options SHALL be `--timeout-seconds` (default 300 seconds, range 1 through 1800) and `--tool-mode <direct|codemode>` as specified by CMD-017; `--write` and other unknown startup arguments SHALL be rejected. The wrapper SHALL invoke the fixed `opencode` executable from `PATH` directly with a process argument vector, inherit its environment, and SHALL NOT use a shell, direct HTTP API, custom server URL/password handling, or sibling CLI resolution. The optional request `cwd` SHALL be canonicalized and used for both the child's working directory and `PWD`. The command grammar SHALL allow only offline `--help` and native session listing/export as defined in DISPATCH-005. Unknown commands and options (including `run`), short/combined/equals forms, missing or flag-like scalar values, extra positionals, and NUL bytes SHALL be rejected before process launch. Accepted native commands SHALL return the shared bounded `CmdResult` with exit status and diagnostics. Native output exceeding the shared command-result limit SHALL produce an incomplete error response within the response ceiling. In both tool modes, the wrapper SHALL additionally bound response content for the client's 16 MiB MCP framing limit, counting JSON escaping and reserving response-envelope space. Oversized responses SHALL report a transport output-limit error with available UTF-8-safe stream tails and honest native diagnostics, never partial successful exports, while keeping the connection usable. Fitting results SHALL remain intact. The wrapper SHALL never retry a failed, timed-out, or output-limited command.
 
 #### Scenario: (DISPATCH-011-a) Forbidden and malformed commands are rejected before spawn
 - **WHEN** a caller supplies an empty, unknown, legacy, retired `run`, malformed, option-like, oversized, or NUL-containing command request
@@ -118,6 +118,12 @@ The startup product options SHALL be `--timeout-seconds` (default 300 seconds, r
 - **THEN** the MCP call reports an output-limit failure and incomplete result within the shared response bound, and the native export is invoked exactly once
 - **Implementation:** [native process execution](../../opencode-mcp/src/command.rs)
 - **Tests:** [`oversized_session_export_reports_incomplete_without_retry`](../../opencode-mcp/tests/e2e.rs)
+
+#### Scenario: (DISPATCH-011-h) MCP response framing limit preserves the connection
+- **WHEN** a direct or codemode session export produces a response exceeding the client's 16 MiB MCP framing limit, including a native result below 16 MiB that expands during JSON escaping
+- **THEN** the actual response frame remains below the limit with an explicit incomplete error, available UTF-8-safe stdout/stderr tails and native exit diagnostics; fitting exports remain intact, no export is retried, and subsequent requests succeed on the same connection
+- **Implementation:** [bounded result serialization](../../cmd-mcp/src/output.rs), [MCP response adapter](../../opencode-mcp/src/mcp.rs)
+- **Tests:** [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs)
 
 ## Retired behavior
 

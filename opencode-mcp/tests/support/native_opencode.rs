@@ -28,6 +28,14 @@ fi
 if [ "${FAKE_STDERR+x}" = x ]; then
   printf '%s\n' "$FAKE_STDERR" >&2
 fi
+if [ "$1" = "session" ] && [ "$2" = "export" ]; then
+  if [ "${FAKE_EXPORT_STDERR_FILE+x}" = x ]; then
+    cat "$FAKE_EXPORT_STDERR_FILE" >&2
+  fi
+  if [ "${FAKE_EXPORT_EXIT+x}" = x ]; then
+    exit "$FAKE_EXPORT_EXIT"
+  fi
+fi
 if [ "${FAKE_DELAY+x}" = x ]; then
   exec sleep "$FAKE_DELAY"
 fi
