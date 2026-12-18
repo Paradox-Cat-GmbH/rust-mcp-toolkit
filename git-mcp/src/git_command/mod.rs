@@ -1,5 +1,6 @@
 mod authorization;
 mod handler;
+mod local_ops;
 mod rebase;
 mod repository;
 mod safety;
@@ -10,10 +11,14 @@ pub(crate) use authorization::{
     require_fetch_authorized_repository, run_preflight_git,
 };
 pub(crate) use handler::GitServer;
+pub(crate) use local_ops::{
+    parse_branch_delete_request, parse_branch_switch_target, parse_restore_request,
+    prepare_branch_delete, prepare_branch_switch, prepare_restore,
+};
 pub(crate) use rebase::{PreparedRebase, prepare_rebase};
 pub(crate) use repository::{
     PreparedCherryPick, RebaseBackend, RebaseStateSnapshot, git_state_path_metadata,
-    load_rebase_state_snapshot, prepare_cherry_pick, prepare_reset,
+    load_rebase_state_snapshot, prepare_cherry_pick, prepare_reset, reject_active_git_operation,
     reject_conflicting_operation_during_cherry_pick, reject_conflicting_operation_during_rebase,
     require_attached_non_default_branch, require_clean_default_branch_for_pull,
     require_clean_working_tree, require_no_unmerged_paths, resolve_remote_default_branch,
