@@ -7,16 +7,17 @@
 The `git-mcp` capability is the MCP server that wraps the `git` CLI for AI
 assistant use. It exposes one tool, `git_command`, which is read-only by
 default and gains a constrained write/network subset when the server is started
-with `--write` and a non-empty `--allow-repo` list: exact main/master branch
-setup, allowlisted remote rebase, constrained single-commit `cherry-pick`,
-exact mixed reset to an ancestor remote
+with `--write` and a non-empty `--allow-repo` list: clean switching to existing
+local branches, branch creation, constrained `restore --staged --worktree` on
+non-default branches, safe non-force `branch -d`, allowlisted remote rebase,
+constrained single-commit `cherry-pick`, exact mixed reset to an ancestor remote
 default branch for rebuilding a task branch, explicit same-branch full-SHA
-leased push, branch creation, `add`, `commit`, allowlisted `fetch`/`push` to
-configured remotes, and constrained `stash push`/`apply`. Local `add`,
-`commit`, `cherry-pick`, rebase controls, and conflict staging require a
-Fetch-authorized configured remote for the repository. Continuation accepts
-only supported merge-backend pick/replay state. Destructive commands and
-arguments remain blocked in every mode.
+leased push, `add`, `commit`, allowlisted `fetch`/`push` to configured remotes,
+and constrained `stash push`/`apply`. Local `add`, `commit`, existing-branch
+`switch`/`checkout`, `restore`, `branch -d`, `cherry-pick`, rebase controls, and
+conflict staging require a Fetch-authorized configured remote for the
+repository. Continuation accepts only supported merge-backend pick/replay state.
+Destructive commands and arguments remain blocked in every mode.
 
 Read-only branch inspection rejects branch-mutation options, output-file
 redirection, and external pager selection. Allowed `diff`, `log`, and `show`
@@ -32,7 +33,7 @@ without changing repository configuration.
 | --- | ---: |
 | [GITMCP-001 Read-only command allowlist and alias rejection](#requirement-gitmcp-001-read-only-command-allowlist-and-alias-rejection) | 12 |
 | [GITMCP-002 Write operations and the allow-repo transfer gate](#requirement-gitmcp-002-write-operations-and-the-allow-repo-transfer-gate) | 18 |
-| [GITMCP-003 Constrained branch setup and clean-main fast-forward pull](#requirement-gitmcp-003-constrained-branch-setup-and-clean-main-fast-forward-pull) | 12 |
+| [GITMCP-003 Constrained branch setup and clean-main fast-forward pull](#requirement-gitmcp-003-constrained-branch-setup-and-clean-main-fast-forward-pull) | 13 |
 | [GITMCP-004 Constrained stash operations](#requirement-gitmcp-004-constrained-stash-operations) | 5 |
 | [GITMCP-005 Globally blocked arguments](#requirement-gitmcp-005-globally-blocked-arguments) | 5 |
 | [GITMCP-006 commit and push run with --no-verify](#requirement-gitmcp-006-commit-and-push-run-with-no-verify) | 4 |
@@ -41,6 +42,7 @@ without changing repository configuration.
 | [GITMCP-009 Explicit expected-lease push](#requirement-gitmcp-009-explicit-expected-lease-push) | 5 |
 | [GITMCP-010 Safe task-branch rebuild](#requirement-gitmcp-010-safe-task-branch-rebuild) | 2 |
 | [GITMCP-011 Constrained single-commit cherry-pick](#requirement-gitmcp-011-constrained-single-commit-cherry-pick) | 5 |
+| [GITMCP-012 Constrained worktree restore and safe local branch deletion](#requirement-gitmcp-012-constrained-worktree-restore-and-safe-local-branch-deletion) | 4 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -59,17 +61,18 @@ the supported sets.
 `status --branch`, including `status --short --branch`, SHALL be accepted in
 read-only mode without a write or repository allow-list gate.
 
-The `branch` command is read-only in every mode and MUST accept only known
-listing arguments. Short-option clusters may contain only `a`, `i`, `l`,
-`r`, and `v`; supported long listing flags are `--all`, `--remotes`, `--list`,
-`--show-current`, `--verbose`, `--ignore-case`, color, abbreviation, and column
-display flags. `--contains`, `--no-contains`, `--merged`, `--no-merged`,
-`--points-at`, `--sort`, and `--format` require a single
-`--option=value` argument.
-Positional names/patterns, unknown flags, mutation
-options, and mixed short clusters MUST be blocked before Git runs. This rejects
-upstream set/unset, description editing, delete/move/copy, and force variants,
-including attached or combined short forms. Normal terminal `help` output
+The `branch` command is read-only for listing in every mode and MUST accept only
+known listing arguments, except for the constrained write-mode `branch -d
+<local-branch>` deletion form specified in GITMCP-012. Short-option clusters may
+contain only `a`, `i`, `l`, `r`, and `v`; supported long listing flags are
+`--all`, `--remotes`, `--list`, `--show-current`, `--verbose`, `--ignore-case`,
+color, abbreviation, and column display flags. `--contains`, `--no-contains`,
+`--merged`, `--no-merged`, `--points-at`, `--sort`, and `--format` require a
+single `--option=value` argument.
+Positional names/patterns, unknown flags, mutation options (other than exact
+write-mode `branch -d <local-branch>`), and mixed short clusters MUST be blocked
+before Git runs. This rejects upstream set/unset, description editing,
+force-delete/move/copy, and attached or combined short forms. Normal terminal `help` output
 remains available, but `help -w`/`--web`, `--html`, and info-viewer `-i`/`--info`
 forms MUST be blocked before Git or a viewer helper runs. Read commands MUST
 also reject `--output`/`-o` file redirection and
@@ -158,7 +161,8 @@ argument (`-e`, `-f`, `-A`, `-B`, `-C`, and `-m`).
 
 ### Requirement: GITMCP-002 Write operations and the allow-repo transfer gate
 Write commands (`push`, `fetch`, `commit`, `add`, `checkout`, `switch`, `pull`,
-`stash`, `rebase`, `reset`, `cherry-pick`) are blocked unless the server was started with `--write`,
+`stash`, `rebase`, `reset`, `cherry-pick`, `restore`, plus write-mode
+`branch -d`) are blocked unless the server was started with `--write`,
 and every write additionally requires a non-empty `--allow-repo` list. For `push` and
 `fetch`, the target MUST be one configured remote name — raw URL targets and
 `git@`-style targets are blocked, `push --repo` is blocked, multi-remote
@@ -195,11 +199,13 @@ request-selected working directory under the sanitized Git environment. A
 remote URL that cannot be parsed into an explicit host identity SHALL be
 rejected with a generic identity error that does not echo the raw URL or
 embedded credentials. Ordinary non-transfer writes other than `add`,
-`commit`, and `cherry-pick` are authorized against the configured `origin` remote. Local `add` and
-`commit`, `cherry-pick` start and `--continue`/`--abort`, rebase
-`--continue`/`--abort`, and `add` during an active rebase or cherry-pick require
-repository-scoped identity authorization: at least one configured remote's
-Fetch identity MUST match `--allow-repo`, but the remote need not be `origin`.
+`commit`, existing-branch `switch`/`checkout`, `restore`, `branch -d`, and
+`cherry-pick` are authorized against the configured `origin` remote. Local `add`
+and `commit`, existing-branch `switch`/`checkout`, `restore`, `branch -d`,
+`cherry-pick` start and `--continue`/`--abort`, rebase `--continue`/`--abort`,
+and `add` during an active rebase or cherry-pick require repository-scoped
+identity authorization: at least one configured remote's Fetch identity MUST
+match `--allow-repo`, but the remote need not be `origin`.
 A rebase or reset start instead authorizes its explicitly selected remote. A
   non-empty allow-list alone is insufficient; no configured or authorized remote
   blocks the local write, cherry-pick, or rebase control. A `pull --ff-only` validates the
@@ -323,22 +329,28 @@ or updates; the overrides MUST NOT persistently modify repository config.
 `checkout` and `switch` MUST be allowed only with one of these exact branch
 creation forms: `checkout -b <branch> [<start-point>]`,
 `switch -c <branch> [<start-point>]`, or
-`switch --create <branch> [<start-point>]`. The branch name and optional
-start-point MUST each be nonempty, MUST NOT begin with `-`, and MUST contain no
-control characters; native Git validates ref syntax and existence. No other
-creation flags, positional arguments, separators, or short-option clusters are
-accepted. The only other allowed `checkout`/`switch` form is one argument
-naming exactly `main` or `master`. These operations require a `--write` server;
-arbitrary existing-branch switches, force/reset/orphan/merge options, unknown
-flags, and forms such as `checkout main --` are blocked. The exact `switch -c`
-creation option is not treated as the globally blocked `-c` spelling after
-this grammar has validated its position and branch arguments. `pull` is allowed
-only as the exact argument vector `pull --ff-only`, and the preflight requires
-a completely clean working directory (no tracked or untracked changes), the
-current branch to be `main` or `master`, and the configured
-`branch.<actual-branch>.remote` to resolve to an allow-listed repository;
-callers cannot select a different pull remote. Bare `branch <name>` and
-`tag <name>` forms are blocked as mutations.
+`switch --create <branch> [<start-point>]`, or with a single-argument existing
+local branch switch (`switch <branch>` or `checkout <branch>`). The branch name
+and optional start-point MUST each be nonempty, MUST NOT begin with `-`, and
+MUST contain no control characters; native Git validates ref syntax and
+existence. No other creation flags, positional arguments, separators, or
+short-option clusters are accepted. Existing-branch switches MUST reject
+`HEAD`, `@`-prefixed expressions, `refs/`-prefixed names, `..` ranges, force or
+extra flags, and pathspecs; preflight MUST require a completely clean working
+tree and index (no tracked or untracked changes), no active Git operation
+(`rebase`, `merge`, `cherry-pick`, `revert`, `bisect`, `sequencer`, or `am`),
+repository-scoped Fetch authorization, and an existing local
+`refs/heads/<branch>` commit, and MUST invoke native Git with `--no-guess` so
+remote-tracking branches are never created implicitly. These operations require
+a `--write` server; force/reset/orphan/merge options, unknown flags, and forms
+such as `checkout main --` are blocked. The exact `switch -c` creation option is
+not treated as the globally blocked `-c` spelling after this grammar has
+validated its position and branch arguments. `pull` is allowed only as the exact
+argument vector `pull --ff-only`, and the preflight requires a completely clean
+working directory (no tracked or untracked changes), the current branch to be
+`main` or `master`, and the configured `branch.<actual-branch>.remote` to
+resolve to an allow-listed repository; callers cannot select a different pull
+remote. Bare `branch <name>` and `tag <name>` forms are blocked as mutations.
 
 #### Scenario: (GITMCP-003-a) Branch creation with --write runs
 - **WHEN** a `--write` server with a matching allow-list receives `git_command(command="switch", args=["--create", "feature"])`
@@ -352,10 +364,10 @@ callers cannot select a different pull remote. Bare `branch <name>` and
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
 - **Tests:** [`real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites`](../../git-mcp/tests/e2e_rebase_lease.rs)
 
-#### Scenario: (GITMCP-003-c) Arbitrary branch switches are blocked
-- **WHEN** a request switches to an existing non-main branch such as `switch feature` or `checkout main --`
-- **THEN** the invocation is blocked unless it uses one exact branch-creation form or switches exactly to `main`/`master`
-- **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
+#### Scenario: (GITMCP-003-c) Unsafe or dirty branch switches are blocked
+- **WHEN** a request switches to an existing branch while the working tree or index is dirty, while an active Git operation is in progress, when the target does not exist as a local `refs/heads/<branch>` (including remote-only branches or commit SHAs), or when unsupported flags/separators such as `checkout main --` are supplied
+- **THEN** the invocation is blocked before native `switch`/`checkout` runs and all repository state remains unchanged
+- **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs), [`prepare_branch_switch`](../../git-mcp/src/git_command/local_ops.rs)
 - **Tests:** [`real_git_mcp_uses_narrow_branch_creation_grammar`](../../git-mcp/tests/e2e_rebase_lease.rs)
 
 #### Scenario: (GITMCP-003-d) Pull requires exact flags, clean state, main branch, and an allowed remote
@@ -411,6 +423,12 @@ callers cannot select a different pull remote. Bare `branch <name>` and
 - **THEN** that request is blocked before Git, while exact `checkout -b`, `switch -c`, and `switch --create` forms run and preserve compatible staged and worktree changes
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
 - **Tests:** [`real_git_mcp_uses_narrow_branch_creation_grammar`](../../git-mcp/tests/e2e_rebase_lease.rs)
+
+#### Scenario: (GITMCP-003-m) Clean existing local branch switch runs
+- **WHEN** a `--write` server with a Fetch-authorized repository receives `switch <existing-local-branch>` or `checkout <existing-local-branch>` while the working tree and index are clean, no Git operation is active, and `refs/heads/<existing-local-branch>` exists
+- **THEN** Git switches to that local branch with `--no-guess` and `HEAD` points at that branch's commit
+- **Implementation:** [`parse_branch_switch_target`](../../git-mcp/src/git_command/local_ops.rs), [`prepare_branch_switch`](../../git-mcp/src/git_command/local_ops.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
 
 ### Requirement: GITMCP-004 Constrained stash operations
 `stash` is a write command: it MUST require `--write` and a matching `--allow-repo`.
@@ -479,7 +497,8 @@ value-taking options are recognized only by their canonical names; noncanonical
 prefixes such as `--mess` or `--auth` are blocked with canonical-spelling
 guidance so Git cannot consume a token that the safety reader treated as a
 separate option. The validated
-`switch -c` creation option is the only short-option exception. Commit and push
+`switch -c` creation option and the validated write-mode `branch -d <local-branch>`
+deletion option (GITMCP-012) are the only short-option exceptions. Commit and push
 may use the canonical `--no-verify` hook-suppression form, but not `--verify` or
 a double-negation form that re-enables hooks (GITMCP-006). Other constrained
 write commands use their exact command-specific grammars; grep retains its
@@ -864,4 +883,54 @@ remain available, while conflicting write commands (`push`, `commit`,
 - **WHEN** a cherry-pick request lacks `--write` or Fetch authorization, uses unsupported flags, multiple commits, ranges, or a merge commit, runs from `main`/`master`, detached HEAD, a dirty tree, or another active operation, or invokes `--continue`/`--abort` without `CHERRY_PICK_HEAD` or with `sequencer` state present
 - **THEN** the invocation is blocked before native Git mutates refs, index, or working tree
 - **Implementation:** [`parse_cherry_pick_request`](../../git-mcp/src/git_command/safety.rs), [`prepare_cherry_pick`](../../git-mcp/src/git_command/repository.rs), [`reject_active_git_operation`](../../git-mcp/src/git_command/repository.rs)
+- **Tests:** none
+
+### Requirement: GITMCP-012 Constrained worktree restore and safe local branch deletion
+In write mode, `restore` MUST accept only `--staged` and `--worktree` (both
+required, each at most once, in either order), an optional `--` separator, and
+one or more repository-relative path arguments (including `.`). Every other flag
+(including `--source`/`-s`, `--ours`, `--theirs`, `--merge`, `--patch`, and
+`--overlay`) MUST be rejected before Git runs so `restore` always restores from
+`HEAD`. Every path argument MUST be nonempty, MUST NOT begin with `-`, `:`, or
+`/`, MUST contain no control characters, and MUST contain only normal or `.`
+path components (blocking `..` parent traversal, absolute paths, and Git
+pathspec magic). Preflight MUST require repository-scoped Fetch authorization,
+an attached branch other than `main` or `master` (detached `HEAD`, `main`, and
+`master` MUST be blocked), and no active Git operation (`rebase`, `merge`,
+`cherry-pick`, `revert`, `bisect`, `sequencer`, or `am`). Native `git restore`
+MUST run with canonical `--staged --worktree -- <paths...>`.
+
+In write mode, `branch` additionally accepts exact `branch -d <local-branch>`
+for non-force deletion of one existing local branch. `<local-branch>` MUST be
+nonempty, MUST NOT start with `-`, `@`, or `refs/`, MUST NOT be `HEAD`, `main`,
+or `master`, and MUST contain no `..` or control characters. Preflight MUST
+require repository-scoped Fetch authorization, no active Git operation, a
+currently checked-out branch other than `<local-branch>`, and an existing local
+`refs/heads/<local-branch>` commit. Native `git branch` MUST run as
+`branch -d -- <local-branch>`. Read-only mode MUST reject `branch -d`, and
+`-D`, `--delete`, `-f`/`--force`, multiple branch targets, and all other
+non-listing `branch` mutations remain blocked in every mode.
+
+#### Scenario: (GITMCP-012-a) Constrained restore discards staged and worktree changes on a non-default branch
+- **WHEN** an authorized `--write` server on an attached non-default branch receives `restore --staged --worktree .` or `restore --staged --worktree -- <path...>` with no active Git operation
+- **THEN** native `git restore --staged --worktree -- <paths...>` discards the staged and unstaged changes from `HEAD` without creating a commit
+- **Implementation:** [`parse_restore_request`](../../git-mcp/src/git_command/local_ops.rs), [`prepare_restore`](../../git-mcp/src/git_command/local_ops.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-012-b) Unsafe restore forms, paths, protected branches, and active operations are blocked
+- **WHEN** `restore` lacks `--write` or Fetch authorization, runs on `main`, `master`, or detached `HEAD`, runs during an active rebase/cherry-pick/merge/sequencer, omits `--staged` or `--worktree`, supplies `--source` or any extra flag, or supplies `..`, an absolute path, or pathspec magic
+- **THEN** the request is blocked before native `git restore` mutates the index or working tree
+- **Implementation:** [`parse_restore_request`](../../git-mcp/src/git_command/local_ops.rs), [`prepare_restore`](../../git-mcp/src/git_command/local_ops.rs), [`reject_active_git_operation`](../../git-mcp/src/git_command/repository.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-012-c) Safe non-force branch deletion removes a merged temporary local branch
+- **WHEN** an authorized `--write` server receives `branch -d <local-branch>` for an existing merged non-default local branch that is not the current `HEAD` and no Git operation is active
+- **THEN** native `git branch -d -- <local-branch>` deletes the temporary local branch
+- **Implementation:** [`parse_branch_delete_request`](../../git-mcp/src/git_command/local_ops.rs), [`prepare_branch_delete`](../../git-mcp/src/git_command/local_ops.rs), [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
+- **Tests:** none
+
+#### Scenario: (GITMCP-012-d) Unsafe branch deletion forms and protected targets are blocked
+- **WHEN** `branch -d` runs without `--write` or Fetch authorization, targets `main`, `master`, the current branch, or a nonexistent/remote-only branch, runs during an active Git operation, or uses `-D`, `--delete`, `-f`, or multiple targets
+- **THEN** the request is blocked before native Git deletes any ref, and read-only branch listing remains available
+- **Implementation:** [`parse_branch_delete_request`](../../git-mcp/src/git_command/local_ops.rs), [`prepare_branch_delete`](../../git-mcp/src/git_command/local_ops.rs), [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
 - **Tests:** none

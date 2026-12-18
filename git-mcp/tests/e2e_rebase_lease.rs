@@ -3050,8 +3050,8 @@ async fn real_git_mcp_blocks_branch_mutation_options_in_every_mode() -> TestResu
 
 // Requirement: (GITMCP-003) | specs/git-mcp/spec.md#requirement-gitmcp-003-constrained-branch-setup-and-clean-main-fast-forward-pull
 // Branch creation and switching accept only the documented exact argument shapes.
-// Scenario: (GITMCP-003-c) | specs/git-mcp/spec.md#scenario-arbitrary-branch-switches-are-blocked
-// Existing branch switches and unsupported creation forms are refused before native Git runs.
+// Scenario: (GITMCP-003-c) | specs/git-mcp/spec.md#scenario-unsafe-or-dirty-branch-switches-are-blocked
+// Dirty branch switches and unsupported creation forms are refused before native branch mutation runs.
 // Scenario: (GITMCP-003-l) | specs/git-mcp/spec.md#scenario-branch-creation-uses-only-canonical-forms
 // Canonical checkout/switch creation preserves compatible staged and worktree changes; destructive or malformed forms leave all repository state unchanged.
 // Proves: branch creation cannot use a force cluster, branch reset/orphan/merge option, unknown flag, or invalid branch/start-point value to discard local changes, while the exact checkout -b and switch -c/--create forms preserve compatible local state.
@@ -3195,9 +3195,7 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
         std::fs::remove_file(&marker)?;
     }
 
-    let blocked_forms: &[(&str, &[&str])] = &[
-        ("switch", &["topic"]),
-        ("checkout", &["topic"]),
+    let syntactically_blocked_forms: &[(&str, &[&str])] = &[
         ("checkout", &["main", "--"]),
         ("checkout", &["-b", "blocked-checkout", "HEAD~1", "-fq"]),
         ("switch", &["--create", "blocked-switch", "HEAD~1", "-fq"]),
@@ -3220,7 +3218,7 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
     let config_path = conflicted.path.join(".git/config");
     let config_before = std::fs::read(&config_path)?;
     let commands_before = client.git_shim.read_commands()?;
-    for &(command, args) in blocked_forms {
+    for &(command, args) in syntactically_blocked_forms {
         let result = client.call(command, args, &conflicted).await?;
         assert_blocked(&result, "Blocked git");
         assert_eq!(snapshot(&conflicted, None).await?, before);
@@ -3231,6 +3229,25 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
         assert_eq!(std::fs::read(&config_path)?, config_before);
         assert!(!marker.exists(), "a blocked branch request invoked a hook");
         assert_eq!(client.git_shim.read_commands()?, commands_before);
+    }
+
+    // Dirty existing-branch switches are blocked during preflight before native switch/checkout runs.
+    for &(command, args) in &[("switch", &["topic"][..]), ("checkout", &["topic"][..])] {
+        let result = client.call(command, args, &conflicted).await?;
+        assert_blocked(&result, "working directory must be clean");
+        assert_eq!(snapshot(&conflicted, None).await?, before);
+        assert_eq!(
+            conflicted.text(&["branch", "--show-current"]).await?,
+            "main"
+        );
+        assert_eq!(std::fs::read(&config_path)?, config_before);
+        assert!(!marker.exists(), "a blocked branch request invoked a hook");
+        let shim_after = client.git_shim.read_commands()?;
+        let new_commands = &shim_after[commands_before.len()..];
+        assert!(
+            !new_commands.contains(" <switch> ") && !new_commands.contains(" <checkout> "),
+            "dirty branch switch unexpectedly spawned native {command}: {new_commands}"
+        );
     }
 
     client.close().await?;

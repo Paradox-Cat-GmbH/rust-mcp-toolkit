@@ -249,7 +249,7 @@ pub(crate) fn reject_conflicting_operation_during_cherry_pick(
     Ok(())
 }
 
-fn reject_active_git_operation(
+pub(crate) fn reject_active_git_operation(
     snapshot: &RebaseStateSnapshot,
     operation: &str,
 ) -> Result<(), String> {

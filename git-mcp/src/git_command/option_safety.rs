@@ -186,10 +186,12 @@ fn commit_option_consumes_next_argument(arg: &str) -> bool {
         || commit_long_option_consumes_next_argument(arg)
 }
 
-fn is_blocked_short_option(command: &str, arg: &str) -> bool {
-    // The branch grammar validates the single `switch -c` creation flag before
-    // this global gate. It is the switch option, not Git's global config flag.
-    if command == "switch" && arg == "-c" {
+fn is_blocked_short_option(command: &str, arg: &str, branch_delete: bool) -> bool {
+    // The branch grammar validates the single `switch -c` creation flag and
+    // the exact `branch -d <local-branch>` write-mode form before this global
+    // gate.
+    if (command == "switch" && arg == "-c") || (command == "branch" && branch_delete && arg == "-d")
+    {
         return false;
     }
     if ALWAYS_BLOCKED_SHORT_OPTIONS.contains(&arg) {
@@ -239,6 +241,7 @@ pub(super) fn validate_global_git_args(
     command: &str,
     args: &[String],
     leased_push: bool,
+    branch_delete: bool,
 ) -> Result<(), String> {
     let mut index = 0;
     let mut options_ended = false;
@@ -261,7 +264,7 @@ pub(super) fn validate_global_git_args(
         let blocked_short_option = if options_ended {
             ALWAYS_BLOCKED_SHORT_OPTIONS.contains(&arg.as_str())
         } else {
-            is_blocked_short_option(command, arg)
+            is_blocked_short_option(command, arg, branch_delete)
         };
         if blocked_short_option
             || is_blocked_output_or_pager_short_argument(arg)

@@ -1,3 +1,5 @@
+use super::{parse_branch_delete_request, parse_branch_switch_target, parse_restore_request};
+
 #[path = "option_safety.rs"]
 mod option_safety;
 
@@ -13,6 +15,7 @@ const WRITE_COMMANDS: &[&str] = &[
     "rebase",
     "reset",
     "cherry-pick",
+    "restore",
 ];
 
 pub(crate) fn git_command_is_write(command: &str) -> bool {
@@ -402,8 +405,8 @@ pub(crate) fn check_git_safety<'a>(
     write: bool,
 ) -> Result<Option<LeasedPush<'a>>, String> {
     validate_git_command(command, write)?;
-    let leased_push = validate_git_command_args(command, args, write)?;
-    option_safety::validate_global_git_args(command, args, leased_push.is_some())?;
+    let (leased_push, branch_delete) = validate_git_command_args(command, args, write)?;
+    option_safety::validate_global_git_args(command, args, leased_push.is_some(), branch_delete)?;
     Ok(leased_push)
 }
 
@@ -457,15 +460,14 @@ fn validate_git_command_args<'a>(
     command: &str,
     args: &'a [String],
     write: bool,
-) -> Result<Option<LeasedPush<'a>>, String> {
+) -> Result<(Option<LeasedPush<'a>>, bool), String> {
     let creates_or_switches_branch = matches!(command, "checkout" | "switch");
     if creates_or_switches_branch {
         let creates_branch = accepts_branch_creation_arguments(command, args);
-        let switches_to_default_branch =
-            args.len() == 1 && matches!(args[0].as_str(), "main" | "master");
-        if !write || (!creates_branch && !switches_to_default_branch) {
+        let switches_to_existing_branch = parse_branch_switch_target(args).is_some();
+        if !write || (!creates_branch && !switches_to_existing_branch) {
             return Err(format!(
-                "Blocked git {command} invocation: only {} or an exact `main`/`master` switch is allowed with --write; received arguments {args:?}",
+                "Blocked git {command} invocation: only {} or switching to an existing local branch (`{command} <branch>`) is allowed with --write; received arguments {args:?}",
                 branch_creation_usage(command)
             ));
         }
@@ -478,12 +480,30 @@ fn validate_git_command_args<'a>(
         );
     }
 
-    if command == "branch"
-        && args
+    let mut branch_delete = false;
+    if command == "branch" {
+        if let Some(target) = parse_branch_delete_request(args) {
+            if !write {
+                return Err(
+                    "Blocked non-read-only git command because the server was not started with --write: branch -d"
+                        .to_string(),
+                );
+            }
+            if matches!(target, "main" | "master") {
+                return Err(
+                    "Blocked git branch -d: main and master are protected default branches"
+                        .to_string(),
+                );
+            }
+            branch_delete = true;
+        } else if args
             .iter()
             .any(|arg| !is_allowed_branch_listing_argument(arg))
-    {
-        return Err("Blocked branch mutation or unsupported branch listing argument".to_string());
+        {
+            return Err(
+                "Blocked branch mutation or unsupported branch listing argument".to_string(),
+            );
+        }
     }
 
     if command == "tag" && args.iter().any(|arg| !arg.starts_with('-')) {
@@ -508,6 +528,10 @@ fn validate_git_command_args<'a>(
         parse_cherry_pick_request(args)?;
     }
 
+    if command == "restore" {
+        parse_restore_request(args)?;
+    }
+
     if command == "fetch" {
         check_fetch_safety(args)?;
     }
@@ -516,7 +540,7 @@ fn validate_git_command_args<'a>(
         check_stash_safety(args)?;
     }
 
-    Ok(leased_push)
+    Ok((leased_push, branch_delete))
 }
 
 fn branch_creation_usage(command: &str) -> &'static str {
