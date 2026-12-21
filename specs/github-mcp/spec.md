@@ -30,6 +30,7 @@ environment, never in process arguments. Confined attachments use native
 | [GHMCP-013 PR merge watches and MCP Events](#requirement-ghmcp-013-pr-merge-watches-and-mcp-events) | 21 |
 | [GHMCP-014 Continuous repository merge watches](#requirement-ghmcp-014-continuous-repository-merge-watches) | 6 |
 | [GHMCP-015 Read and watch host authorization](#requirement-ghmcp-015-read-and-watch-host-authorization) | 5 |
+| [GHMCP-017 Read-only PR inline review comments](#requirement-ghmcp-017-read-only-pr-inline-review-comments) | 4 |
 
 <!-- SPEC-MCP:CAPABILITY-OVERVIEW:END -->
 
@@ -286,8 +287,8 @@ Exactly `gh_command` and `pr_merge_watch` SHALL be exposed, in that order.
 `gh_command` command=help returns the documented native command policy without
 running gh. The command grammar SHALL
 allow only documented action-specific full flags with separate values and
-literal argument vectors. Issue/PR view and edit, plus PR diff and checks, SHALL
-require a positive numeric single-item selector. `release view` SHALL instead
+literal argument vectors. Issue/PR view and edit, plus PR diff, checks, and
+review-comments, SHALL require a positive numeric single-item selector. `release view` SHALL instead
 accept no selector (latest) or one documented literal release tag. Unknown
 commands/options, aliases, api, auth/config, extensions, URL/branch selectors,
 repository/host overrides, short/combined/equals flags, file input, template,
@@ -811,6 +812,50 @@ registration, without exposing the private host or credentials in its diagnostic
 - **THEN** the create request returns a canonical repository-scoped watch record and starts its native GraphQL read poller without write mode
 - **Implementation:** [`GitHubServer::pr_merge_watch`](../../github-mcp/src/github/handler.rs), [`MergeWatchRegistry::create`](../../github-mcp/src/merge_watch/registry.rs)
 - **Tests:** [`repository_watch_scans_pages_and_delivers_across_stream_disconnects`](../../github-mcp/tests/e2e_repository_watch.rs)
+
+### Requirement: GHMCP-017 Read-only PR inline review comments
+`gh_command(command="pr", args=["review-comments", NUMBER, ...])` SHALL provide
+read-only access to inline pull-request diff review comments without exposing
+raw `gh api`. It SHALL require neither `--write` nor write-repository
+authorization, and remain read-only even when started with `--write`. It SHALL
+require exactly one positive integer PR selector (rendered without leading
+zeroes) and accept only optional literal `--jq` value flags. Valid requests
+SHALL invoke only the fixed read-only command
+`gh api --hostname <HOST> --method GET --paginate repos/<OWNER>/<REPO>/pulls/<PR>/comments?per_page=100`
+followed by any caller-supplied `--jq` filters, with prompts disabled, pager
+fixed to `cat`, and canonical `gh pr review-comments (--repo <HOST/OWNER/REPO>)`
+labeling. Explicit `repo`, omitted-`repo` `cwd` origin resolution, startup
+`--fixed-repo` pinning and override rejection, and GHMCP-015 read host
+authorization SHALL apply identically, and ambient `GH_HOST`/`GH_REPO` SHALL NOT
+redirect execution. Missing, zero, non-numeric, URL/branch, or extra selectors,
+unsupported flags (including `--json`, `--comments`, `--method`, `--hostname`,
+`--repo`, `--slurp`), attachments, and raw `command="api"` SHALL fail closed
+before invoking `gh`. Native failures SHALL surface their diagnostics and
+canonical command label.
+
+#### Scenario: (GHMCP-017-a) Inline review comments are fetched with canonical targeting and optional jq
+- **WHEN** a read-only client requests `pr review-comments` with a positive PR number (including leading zeroes), optional `--jq` filter, explicit `repo`, omitted `repo` resolved from `cwd` origin, or startup `--fixed-repo`
+- **THEN** `gh` receives the fixed read-only `api --hostname <HOST> --method GET --paginate repos/<OWNER>/<REPO>/pulls/<PR>/comments?per_page=100` invocation with normalized PR number and literal `--jq` args without write mode
+- **Implementation:** [`check_gh_safety`](../../github-mcp/src/github/command_policy.rs), [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs), [`configure_pr_review_comments_cmd`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`pr_review_comments_targeting_and_diagnostics`](../../github-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (GHMCP-017-b) Enterprise host authorization and native error reporting
+- **WHEN** a client requests `pr review-comments` on an unapproved Enterprise host, an approved Enterprise host, or when native `gh` exits nonzero
+- **THEN** the unapproved host fails before `gh` without leaking host or credentials, the approved host executes with `--hostname <HOST>`, and nonzero `gh` exit returns native diagnostics with the canonical `gh pr review-comments (--repo ...)` label
+- **Implementation:** [`require_allowed_read_host`](../../github-mcp/src/github/repository.rs), [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`pr_review_comments_targeting_and_diagnostics`](../../github-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (GHMCP-017-c) Invalid review-comments requests and raw API stay blocked
+- **WHEN** a client sends `pr review-comments` with missing/zero/URL/extra selectors, unsupported flags, attachments, fixed-repo overrides, or raw `command="api"`, including on a `--write` server
+- **THEN** every request fails before invoking `gh`
+- **Implementation:** [`check_gh_safety`](../../github-mcp/src/github/command_policy.rs), [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs)
+- **Tests:** [`pr_review_comments_validation_and_discovery`](../../github-mcp/tests/e2e_stdio.rs)
+
+#### Scenario: (GHMCP-017-d) Review-comments action is discoverable in schema and help
+- **WHEN** a client lists tools, inspects the `gh_command` schema, or requests `command="help"`
+- **THEN** `pr review-comments` and its `--jq` option are documented without invoking `gh`
+- **Implementation:** [`GhCommandRequest`](../../github-mcp/src/github/handler.rs), [`GitHubServer::gh_command`](../../github-mcp/src/github/handler.rs), [`command-policy.md`](../../github-mcp/command-policy.md)
+- **Tests:** [`pr_review_comments_validation_and_discovery`](../../github-mcp/tests/e2e_stdio.rs)
 
 ## Integration constraints
 

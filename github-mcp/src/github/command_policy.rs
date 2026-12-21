@@ -28,14 +28,15 @@ struct GhArgumentState {
 
 fn gh_action_policy(command: &str, action: &str) -> Result<GhActionPolicy, String> {
     let write = match (command, action) {
-        ("issue" | "pr", "list" | "view") | ("pr", "diff" | "checks" | "status") => false,
+        ("issue" | "pr", "list" | "view")
+        | ("pr", "diff" | "checks" | "status" | "review-comments") => false,
         ("release", "list" | "view") => false,
         ("issue" | "pr", "create" | "edit") => true,
-        _ => return Err("Blocked gh command; supported: issue list/view/create/edit, pr list/view/diff/checks/status/create/edit, release list/view (read-only)".into()),
+        _ => return Err("Blocked gh command; supported: issue list/view/create/edit, pr list/view/diff/checks/status/review-comments/create/edit, release list/view (read-only)".into()),
     };
     let numeric_selector_required = matches!(
         (command, action),
-        ("issue" | "pr", "view" | "edit") | ("pr", "diff" | "checks")
+        ("issue" | "pr", "view" | "edit") | ("pr", "diff" | "checks" | "review-comments")
     );
     Ok(GhActionPolicy {
         write,
@@ -76,6 +77,7 @@ fn gh_value_flags(command: &str, action: &str) -> &'static [&'static str] {
         ("issue" | "pr", "view") | ("pr", "status") => &["--json", "--jq"],
         ("release", "view") => &["--json", "--jq"],
         ("pr", "checks") => &["--json", "--jq"],
+        ("pr", "review-comments") => &["--jq"],
         ("pr", "diff") => &["--color"],
         ("issue", "create") => &[
             "--title",
