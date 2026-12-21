@@ -27,7 +27,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const PREFIX: &str = "github-mcp";
-const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal args, or locally build a pr-diff-link URL https://HOST/OWNER/REPO/pull/PR/changes#diff-HASH with optional R=new or L=old line. Native commands may resolve an omitted repo from cwd origin; pr-diff-link requires an explicit repo or --fixed-repo, never cwd or origin. Read-only by default; github.com reads are unrestricted, while other hosts require startup --allow-repo host authorization or --fixed-repo. Issue/pr create/edit require --write and an exact --allow-repo repository. Supports read-only release list/view: release view without a tag selects latest, or accepts one literal tag such as v1.2.3 or release/1.2; all release writes and downloads stay blocked even with --write. Startup --fixed-repo pins every gh command and rejects per-call repo/cwd overrides; it does not grant write access. command=help returns the flag policy. No forced labels, filters or quotas. Repository overrides, aliases, api, extensions, auth/config, file input, browser/editor and unknown flags are blocked. Use attachments for sandboxed native gh --attach; failures may still mutate GitHub: inspect before retrying.";
+const TOOL_DESCRIPTION: &str = "Run allowlisted native gh commands with literal args, or locally build a pr-diff-link URL https://HOST/OWNER/REPO/pull/PR/changes#diff-HASH with optional R=new or L=old line. Native commands may resolve an omitted repo from cwd origin; pr-diff-link requires an explicit repo or --fixed-repo, never cwd or origin. Read-only by default; github.com reads are unrestricted, while other hosts require startup --allow-repo host authorization or --fixed-repo. Issue/pr create/edit require --write and an exact --allow-repo repository. Supports read-only pr review-comments NUMBER [--jq EXPR] to fetch paginated inline diff review comments. Supports read-only release list/view: release view without a tag selects latest, or accepts one literal tag such as v1.2.3 or release/1.2; all release writes and downloads stay blocked even with --write. Startup --fixed-repo pins every gh command and rejects per-call repo/cwd overrides; it does not grant write access. command=help returns the flag policy. No forced labels, filters or quotas. Repository overrides, aliases, api, extensions, auth/config, file input, browser/editor and unknown flags are blocked. Use attachments for sandboxed native gh --attach; failures may still mutate GitHub: inspect before retrying.";
 const MERGE_WATCH_TOOL_DESCRIPTION: &str = "Create, inspect, or cancel an in-memory read-only merge watch. github.com watches are unrestricted; other hosts require startup --allow-repo host authorization or --fixed-repo. Omit pr to watch every newly merged PR in a repository for the lifetime of this server process; repository watches reject ttl_seconds and stay Watching after merges. Supply a positive pr for the compatible legacy single-PR watch, whose ttl_seconds defaults to 86400 and is limited to 1..=604800. Unless startup --fixed-repo is set, create requires repo; fixed mode rejects every request repo field. Polls use native gh authentication and canonical repository targeting. Matching merges are pushed on github.pr.merged Events streams. Different create calls receive independent repository-watch IDs; disconnecting a stream or session does not cancel a watch. Watches are lost on restart and never merge.";
 
 pub(crate) struct GitHubServer {
@@ -68,7 +68,7 @@ impl Clone for GitHubServer {
 pub(crate) struct GhCommandRequest {
     /// Native gh command family issue, pr, release, or local pr-diff-link; help returns policy.
     command: String,
-    /// Native action then literal arguments; pr-diff-link takes positive PR, exact relative path, optional R=new or L=old positive line. Read-only release list supports --limit, --order, --json, --jq, --exclude-drafts, --exclude-pre-releases; release view selects the latest release or a literal tag such as release/1.2. Full flags only; use help for complete policy.
+    /// Native action then literal arguments; pr-diff-link takes positive PR, exact relative path, optional R=new or L=old positive line. Read-only pr review-comments NUMBER supports optional --jq to fetch paginated inline diff review comments. Read-only release list supports --limit, --order, --json, --jq, --exclude-drafts, --exclude-pre-releases; release view selects the latest release or a literal tag such as release/1.2. Full flags only; use help for complete policy.
     args: Option<Vec<String>>,
     /// Native gh working directory; invalid directories fail without fallback. Not accepted by pr-diff-link or with --fixed-repo.
     cwd: Option<String>,
@@ -183,10 +183,14 @@ impl GitHubServer {
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        cmd.arg(&request.command)
-            .args(args)
-            .arg("--repo")
-            .arg(repo.to_string());
+        if request.command == "pr" && args[0] == "review-comments" {
+            configure_pr_review_comments_cmd(&mut cmd, args, &repo);
+        } else {
+            cmd.arg(&request.command)
+                .args(args)
+                .arg("--repo")
+                .arg(repo.to_string());
+        }
         cmd.env("GH_PROMPT_DISABLED", "1").env("GH_PAGER", "cat");
         let label = format!("gh {} {} (--repo {})", request.command, args[0], repo);
         if let Some(prepared) = prepared.as_ref() {
@@ -310,6 +314,38 @@ impl GitHubServer {
             }
         };
         watch_success(snapshot, false, self.tool_mode)
+    }
+}
+
+fn configure_pr_review_comments_cmd(cmd: &mut Command, args: &[String], repo: &RepoIdentity) {
+    let mut pr: Option<u64> = None;
+    let mut jq_filters = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        if args[index] == "--jq" {
+            jq_filters.push(args[index + 1].as_str());
+            index += 2;
+        } else {
+            pr = Some(args[index].parse::<u64>().expect("validated PR number"));
+            index += 1;
+        }
+    }
+    let pr = pr.expect("validated PR number");
+    let endpoint = format!(
+        "repos/{}/{}/pulls/{pr}/comments?per_page=100",
+        repo.owner, repo.repo
+    );
+    cmd.args([
+        "api",
+        "--hostname",
+        &repo.host,
+        "--method",
+        "GET",
+        "--paginate",
+    ])
+    .arg(endpoint);
+    for filter in jq_filters {
+        cmd.arg("--jq").arg(filter);
     }
 }
 

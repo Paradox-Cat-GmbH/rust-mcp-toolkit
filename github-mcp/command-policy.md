@@ -26,6 +26,9 @@ Read-only actions:
 - pr diff NUMBER: --color, --name-only, --patch
 - pr checks NUMBER: --json, --jq, --required
 - pr status: --json, --jq, --conflict-status
+- pr review-comments NUMBER: --jq (fetches paginated inline diff review comments
+  via fixed read-only GET `repos/OWNER/REPO/pulls/NUMBER/comments?per_page=100`;
+  raw `api` remains blocked)
 - release list: --limit, --order, --json, --jq, --exclude-drafts,
   --exclude-pre-releases
 - release view [TAG]: --json, --jq. No TAG selects the latest release; one

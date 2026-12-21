@@ -28,7 +28,7 @@ authenticate with
 | Interface | Command/tool | Purpose / restrictions |
 | --- | --- | --- |
 | MCP tool | `gh_command` | Runs the native actions below. `command="help"` returns the full flag policy without running `gh`; aliases, raw `api`, extensions, overrides, auth/config, file inputs, templates, browser/editor modes, and unsupported actions/flags are blocked. |
-| `gh_command` native issue/PR actions | `issue list/view/create/edit`; `pr list/view/diff/checks/status/create/edit` | Single-item issue/PR reads and edits, plus PR diff/checks, require positive numeric selectors. Create requires explicit title/body; PR create also needs a nonempty head to prevent implicit push/fork; edit requires a change flag. Full flags use separate values and arguments are literal. Issue/PR mutations require `--write` plus an exact allowed repository; attachments are limited to issue create and PR create/edit with an actual `--body` option. Push separately through an authorized Git tool. See the [complete command/flag policy](command-policy.md) and [attachment limits](#attachments). |
+| `gh_command` native issue/PR actions | `issue list/view/create/edit`; `pr list/view/diff/checks/status/review-comments/create/edit` | Single-item issue/PR reads and edits, plus PR diff/checks/review-comments, require positive numeric selectors. `pr review-comments` is read-only and fetches paginated inline diff review comments (`--jq` optional) without exposing raw `api`. Create requires explicit title/body; PR create also needs a nonempty head to prevent implicit push/fork; edit requires a change flag. Full flags use separate values and arguments are literal. Issue/PR mutations require `--write` plus an exact allowed repository; attachments are limited to issue create and PR create/edit with an actual `--body` option. Push separately through an authorized Git tool. See the [complete command/flag policy](command-policy.md) and [attachment limits](#attachments). |
 | `gh_command` native release actions | `release list/view` | Read-only even with `--write`; `release view` selects the latest release or one literal tag. Release writes/downloads are blocked. See the [complete command/flag policy](command-policy.md). |
 | MCP tool | `pr_merge_watch` | Supports `create`, `status`, and `cancel`: create watches one positive PR number or continuously watches a repository for newly merged PRs; explicit-PR TTL defaults to `86400` seconds (`1..=604800`), while repository watches have no TTL. A repository is required unless `--fixed-repo` is set. Status/cancel use a `watch_id`. Read-only; emits the `github.pr.merged` event. See [PR merge watches](#pr-merge-watches). |
 
@@ -82,6 +82,10 @@ OpenCode V2 local-server configuration (adapt the schema for other harnesses):
 
 ```json
 {"command":"issue","args":["list","--state","open","--label","bug","--limit","100","--json","number,title,url"],"repo":"owner/repo"}
+```
+
+```json
+{"command":"pr","args":["review-comments","42","--jq",".[] | {id, path, line, user: .user.login, body}"],"repo":"owner/repo"}
 ```
 
 ```json

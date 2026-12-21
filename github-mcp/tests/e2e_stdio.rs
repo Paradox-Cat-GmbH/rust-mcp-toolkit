@@ -1570,3 +1570,220 @@ async fn workflow_free_writes_preserve_literal_values() {
     );
     h.close().await;
 }
+
+// Requirement: (GHMCP-017) | specs/github-mcp/spec.md#requirement-ghmcp-017-read-only-pr-inline-review-comments
+// PR inline review comments are fetched through a fixed read-only gh api invocation with canonical targeting.
+// Scenario: (GHMCP-017-a) | specs/github-mcp/spec.md#scenario-inline-review-comments-are-fetched-with-canonical-targeting-and-optional-jq
+// Public, origin-resolved, and fixed-repo requests invoke the fixed paginated GET endpoint with normalized PR numbers and optional literal jq filters without write mode.
+// Scenario: (GHMCP-017-b) | specs/github-mcp/spec.md#scenario-enterprise-host-authorization-and-native-error-reporting
+// Unapproved Enterprise hosts fail closed without leaking host or credentials, approved hosts pass --hostname, and native failures preserve diagnostics and the canonical command label.
+// Proves: pr review-comments reads inline diff comments across explicit, origin-resolved, fixed-repo, and Enterprise targets without write mode or raw API exposure.
+// Flow: Start read-only stdio servers (public-only, host-authorized, and fixed-repo) with recording fake gh/git binaries, call pr review-comments with and without --jq and leading zeroes, verify unapproved host rejection, approved Enterprise execution, native failure diagnostics, and fixed-repo pinning, then close.
+#[tokio::test]
+async fn pr_review_comments_targeting_and_diagnostics() {
+    let public_only = Harness::start(false, false).await;
+    for (args, repo, expected_tail) in [
+        (
+            json!(["review-comments", "0042"]),
+            json!("OWNER/REPO"),
+            "api\n--hostname\ngithub.com\n--method\nGET\n--paginate\nrepos/owner/repo/pulls/42/comments?per_page=100\n",
+        ),
+        (
+            json!([
+                "review-comments",
+                "--jq",
+                ".[] | {path, line, body}",
+                "2591"
+            ]),
+            json!("owner/repo"),
+            "api\n--hostname\ngithub.com\n--method\nGET\n--paginate\nrepos/owner/repo/pulls/2591/comments?per_page=100\n--jq\n.[] | {path, line, body}\n",
+        ),
+    ] {
+        let result = public_only
+            .call_request(json!({"command": "pr", "args": args, "repo": repo}))
+            .await;
+        assert!(result.is_success(), "{result:?}");
+        assert!(public_only.log().ends_with(expected_tail));
+    }
+    assert!(
+        public_only.git_log().is_empty(),
+        "explicit repo must not resolve origin"
+    );
+
+    let origin_read = public_only
+        .call_request(json!({"command": "pr", "args": ["review-comments", "7"], "repo": null}))
+        .await;
+    assert!(origin_read.is_success(), "{origin_read:?}");
+    assert_eq!(public_only.git_log(), "GIT\n");
+    assert!(public_only.log().ends_with(
+        "api\n--hostname\ngithub.com\n--method\nGET\n--paginate\nrepos/owner/repo/pulls/7/comments?per_page=100\n"
+    ));
+
+    let blocked_host = public_only
+        .call_request(json!({
+            "command": "pr",
+            "args": ["review-comments", "42"],
+            "repo": "PRIVATE.EXAMPLE/TEAM/APP"
+        }))
+        .await;
+    assert!(!blocked_host.is_success(), "{blocked_host:?}");
+    let blocked_text = format!(
+        "{}\n{}",
+        blocked_host.error.as_deref().unwrap_or_default(),
+        blocked_host.stderr.join("\n")
+    );
+    for secret in [
+        "private.example",
+        "PRIVATE.EXAMPLE",
+        GH_TOKEN,
+        GITHUB_TOKEN,
+        GH_ENTERPRISE_TOKEN,
+        GITHUB_ENTERPRISE_TOKEN,
+    ] {
+        assert!(!blocked_text.contains(secret), "{secret}: {blocked_text}");
+    }
+    assert_eq!(public_only.log().matches("CALL\n").count(), 3);
+    public_only.close().await;
+    assert_enterprise_and_fixed_review_comments().await;
+}
+
+async fn assert_enterprise_and_fixed_review_comments() {
+    let enterprise = Harness::start(false, true).await;
+    let approved_read = enterprise
+        .call_request(json!({
+            "command": "pr",
+            "args": ["review-comments", "99", "--jq", ".[].body"],
+            "repo": "GHE.EXAMPLE/OTHER/PROJECT"
+        }))
+        .await;
+    assert!(approved_read.is_success(), "{approved_read:?}");
+    assert!(enterprise.log().contains(
+        "api\n--hostname\nghe.example\n--method\nGET\n--paginate\nrepos/other/project/pulls/99/comments?per_page=100\n--jq\n.[].body\n"
+    ));
+
+    std::fs::write(enterprise.root.path().join("fail"), "").unwrap();
+    let failure = enterprise
+        .call_request(json!({
+            "command": "pr",
+            "args": ["review-comments", "99"],
+            "repo": "GHE.EXAMPLE/OTHER/PROJECT"
+        }))
+        .await;
+    assert!(!failure.is_success(), "{failure:?}");
+    let error = failure.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("gh pr review-comments (--repo ghe.example/other/project)"),
+        "{error}"
+    );
+    assert_eq!(failure.exit_code, Some(1));
+    assert!(
+        failure.stderr.join("\n").contains("hostless error"),
+        "{failure:?}"
+    );
+    enterprise.close().await;
+
+    let fixed = Harness::start_fixed(false, false, "GHE.EXAMPLE/OWNER/REPO").await;
+    let fixed_read = fixed
+        .call_request(json!({"command": "pr", "args": ["review-comments", "15"]}))
+        .await;
+    assert!(fixed_read.is_success(), "{fixed_read:?}");
+    assert!(fixed.log().ends_with(
+        "GH_REPO=SYNTHETIC_OWNER/SYNTHETIC_REPO\nGH_HOST=SYNTHETIC_HOST.INVALID\napi\n--hostname\nghe.example\n--method\nGET\n--paginate\nrepos/owner/repo/pulls/15/comments?per_page=100\n"
+    ));
+    assert!(fixed.git_log().is_empty());
+    fixed.close().await;
+}
+
+// Requirement: (GHMCP-017) | specs/github-mcp/spec.md#requirement-ghmcp-017-read-only-pr-inline-review-comments
+// Unsafe review-comments requests fail closed and the action is discoverable without invoking gh.
+// Scenario: (GHMCP-017-c) | specs/github-mcp/spec.md#scenario-invalid-review-comments-requests-and-raw-api-stay-blocked
+// Missing/zero/URL/extra selectors, unsupported flags, attachments, fixed-repo overrides, and raw api fail before gh even with --write.
+// Scenario: (GHMCP-017-d) | specs/github-mcp/spec.md#scenario-review-comments-action-is-discoverable-in-schema-and-help
+// Tool listing, schema properties, and command=help document pr review-comments and --jq without running gh.
+// Proves: The review-comments grammar fails closed without weakening raw API restrictions and exposes clear discovery docs.
+// Flow: Start a --write server with allowed repos and a fixed-repo server, inspect tool schema and help, submit invalid review-comments/raw-api/attachment/override requests, assert zero gh invocations, then close.
+#[tokio::test]
+async fn pr_review_comments_validation_and_discovery() {
+    let h = Harness::start(true, true).await;
+    let tools = h
+        .client
+        .peer()
+        .list_tools(Default::default())
+        .await
+        .unwrap();
+    let tool = serde_json::to_value(&tools.tools[0]).unwrap();
+    assert!(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("pr review-comments")
+    );
+    assert!(
+        tool["inputSchema"]["properties"]["args"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("pr review-comments")
+    );
+    let help = h.call("help", json!([]), json!({})).await;
+    assert!(help.is_success(), "{help:?}");
+    let policy = help.output.join("\n");
+    assert!(
+        policy.contains("pr review-comments NUMBER: --jq"),
+        "{policy}"
+    );
+
+    for (command, args) in [
+        ("pr", json!(["review-comments"])),
+        ("pr", json!(["review-comments", "0"])),
+        ("pr", json!(["review-comments", "-1"])),
+        ("pr", json!(["review-comments", "42", "43"])),
+        ("pr", json!(["review-comments", "main"])),
+        (
+            "pr",
+            json!(["review-comments", "https://github.com/owner/repo/pull/42"]),
+        ),
+        ("pr", json!(["review-comments", "42", "--jq"])),
+        ("pr", json!(["review-comments", "42", "--jq=.[].body"])),
+        ("pr", json!(["review-comments", "42", "--json", "body"])),
+        ("pr", json!(["review-comments", "42", "--comments"])),
+        ("pr", json!(["review-comments", "42", "--method", "POST"])),
+        (
+            "pr",
+            json!(["review-comments", "42", "--hostname", "ghe.example"]),
+        ),
+        (
+            "pr",
+            json!(["review-comments", "42", "--repo", "owner/repo"]),
+        ),
+        ("pr", json!(["review-comments", "42", "--slurp"])),
+        ("pr", json!(["review-comments", "42", "--paginate"])),
+        ("pr", json!(["review-comments", "42", "--jq", "bad\0jq"])),
+        ("api", json!(["repos/owner/repo/pulls/42/comments"])),
+    ] {
+        let result = h.call(command, args.clone(), json!({})).await;
+        assert!(!result.is_success(), "{command} {args}: {result:?}");
+    }
+    let with_attachment = h
+        .call(
+            "pr",
+            json!(["review-comments", "42"]),
+            json!({"attachments": ["shot.png"]}),
+        )
+        .await;
+    assert!(!with_attachment.is_success(), "{with_attachment:?}");
+    assert!(h.log().is_empty());
+    assert!(h.git_log().is_empty());
+    h.close().await;
+
+    let fixed = Harness::start_fixed(false, false, "owner/repo").await;
+    for override_req in [
+        json!({"command": "pr", "args": ["review-comments", "42"], "repo": "owner/repo"}),
+        json!({"command": "pr", "args": ["review-comments", "42"], "cwd": fixed.root.path()}),
+    ] {
+        let result = fixed.call_request(override_req.clone()).await;
+        assert!(!result.is_success(), "{override_req}: {result:?}");
+    }
+    assert!(fixed.log().is_empty());
+    assert!(fixed.git_log().is_empty());
+    fixed.close().await;
+}
