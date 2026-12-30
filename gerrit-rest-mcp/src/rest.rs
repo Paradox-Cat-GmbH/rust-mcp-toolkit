@@ -19,23 +19,12 @@ impl Gerrit {
         ca: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<Self> {
-        let origin = Url::parse(site).map_err(|_| anyhow::anyhow!("Invalid --gerrit-site"))?;
-        let raw_path = site
-            .strip_prefix("https://")
-            .and_then(|s| s.find('/').map(|i| &s[i..]))
-            .unwrap_or("/");
-        anyhow::ensure!(
-            origin.scheme() == "https"
-                && !site.chars().any(|c| c.is_whitespace() || c == '\\')
-                && origin.host_str().is_some()
-                && origin.username().is_empty()
-                && origin.password().is_none()
-                && origin.path() == "/"
-                && raw_path == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none(),
-            "--gerrit-site must be a bare HTTPS origin without credentials, context path, query or fragment"
-        );
+        let origin = cmd_mcp::parse_bare_https_origin(
+            site,
+            "--gerrit-site",
+            true,
+            "--gerrit-site must be a bare HTTPS origin without credentials, context path, query or fragment",
+        )?;
         anyhow::ensure!(
             !username.is_empty()
                 && username.len() <= 1024
@@ -56,22 +45,9 @@ impl Gerrit {
         authorization.set_sensitive(true);
         let mut secrets = vec![username, password, pair, encoded, auth];
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        let mut builder = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(timeout)
-            .connect_timeout(timeout);
-        if let Some(path) = ca {
-            let pem = std::fs::read(path)
-                .map_err(|_| anyhow::anyhow!("Cannot read Gerrit CA certificate"))?;
-            let certificate = reqwest::Certificate::from_pem(&pem)
-                .map_err(|_| anyhow::anyhow!("Invalid Gerrit CA certificate"))?;
-            builder = builder.add_root_certificate(certificate);
-        }
+        let client = cmd_mcp::build_fixed_origin_client(ca, None, "Gerrit", timeout, false, false)?;
         Ok(Self {
-            client: builder
-                .build()
-                .map_err(|_| anyhow::anyhow!("Cannot initialize Gerrit HTTPS client"))?,
+            client,
             origin,
             secrets: Arc::new(secrets),
             authorization,
@@ -102,7 +78,7 @@ impl Gerrit {
         if !effective_query.is_empty() {
             url.query_pairs_mut().extend_pairs(&effective_query);
         }
-        let mut response = self
+        let response = self
             .client
             .get(url)
             .header(reqwest::header::ACCEPT, "application/json")
@@ -110,79 +86,16 @@ impl Gerrit {
             .send()
             .await
             .map_err(|_| "Gerrit request failed (connection, TLS or deadline)")?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "Gerrit returned HTTP {}; redirects are never followed; error body withheld",
-                response.status().as_u16()
-            ));
-        }
-        let kind = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !(kind == "application/json"
-            || kind.starts_with("application/") && kind.ends_with("+json"))
-        {
-            return Err(
-                "Gerrit must return JSON; HTML/login pages and binary downloads are unsupported"
-                    .into(),
-            );
-        }
-        while let Some(chunk) = response.chunk().await.map_err(|e| {
-            if e.is_timeout() {
-                "Gerrit GET timed out"
-            } else {
-                "Gerrit response read failed"
-            }
-        })? {
-            body.push(&chunk);
-        }
-        if body.overflowed() {
-            return Err("Gerrit response output limit exceeded".into());
-        }
-        let bytes = std::mem::take(body).into_bytes();
+        let bytes = cmd_mcp::read_bounded_json_response(response, body, "Gerrit").await?;
         let bytes = bytes
             .strip_prefix(b")]}'\r\n")
             .or_else(|| bytes.strip_prefix(b")]}'\n"))
             .unwrap_or(&bytes);
         let mut value = serde_json::from_slice(bytes)
             .map_err(|_| "Gerrit returned malformed JSON or XSSI framing")?;
-        self.redact(&mut value)?;
+        let secret_refs: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
+        cmd_mcp::redact_json_secrets(&mut value, &secret_refs, "Gerrit")?;
         Ok(value)
-    }
-
-    fn redact_text(&self, mut text: String) -> String {
-        for secret in self.secrets.iter() {
-            text = text.replace(secret, "[REDACTED]");
-        }
-        text
-    }
-
-    fn redact(&self, value: &mut serde_json::Value) -> Result<(), String> {
-        match value {
-            serde_json::Value::String(text) => *text = self.redact_text(std::mem::take(text)),
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    self.redact(item)?;
-                }
-            }
-            serde_json::Value::Object(object) => {
-                for (key, mut item) in std::mem::take(object) {
-                    self.redact(&mut item)?;
-                    if object.insert(self.redact_text(key), item).is_some() {
-                        return Err("Gerrit response withheld: credential redaction would collide object keys".into());
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     pub(crate) fn response_error(

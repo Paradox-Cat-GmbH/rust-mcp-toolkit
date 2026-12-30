@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 #[derive(Debug, Clone, Copy)]
 enum SourceStringState {
-    Quoted { delimiter: char, escaped: bool },
+    Quoted { delimiter: u8, escaped: bool },
     RustRaw { hashes: usize },
     KotlinTriple,
 }
@@ -21,16 +23,21 @@ pub(super) fn is_source_line_comment(line: &str, state: &SourceLexicalState) -> 
     state.is_code() && line.trim_start().starts_with("//")
 }
 
-pub(super) fn mask_source_line(
-    line: &str,
+pub(super) fn mask_source_line<'a>(
+    line: &'a str,
     extension: &str,
     state: &mut SourceLexicalState,
-) -> String {
-    let characters: Vec<char> = line.chars().collect();
-    let mut masked = vec![' '; characters.len()];
+) -> Cow<'a, str> {
+    let bytes = line.as_bytes();
+    // Fast path: plain code line containing no string, char, or comment delimiter.
+    if state.is_code() && !bytes.iter().any(|&b| matches!(b, b'"' | b'\'' | b'/')) {
+        return Cow::Borrowed(line);
+    }
+
+    let mut masked = String::with_capacity(line.len());
     let mut index = 0;
 
-    while index < characters.len() {
+    while index < bytes.len() {
         if let Some(string) = state.string {
             match string {
                 SourceStringState::Quoted { delimiter, escaped } => {
@@ -39,36 +46,42 @@ pub(super) fn mask_source_line(
                             delimiter,
                             escaped: false,
                         });
-                        index += 1;
-                    } else if characters[index] == '\\' {
+                        advance_masked_char(line, &mut index, &mut masked);
+                    } else if bytes[index] == b'\\' {
                         state.string = Some(SourceStringState::Quoted {
                             delimiter,
                             escaped: true,
                         });
+                        masked.push(' ');
                         index += 1;
-                    } else if characters[index] == delimiter {
+                    } else if bytes[index] == delimiter {
                         state.string = None;
+                        masked.push(' ');
                         index += 1;
                     } else {
-                        index += 1;
+                        advance_masked_char(line, &mut index, &mut masked);
                     }
                 }
                 SourceStringState::RustRaw { hashes } => {
-                    if characters[index] == '"'
-                        && count_following(&characters, index + 1, '#') == hashes
+                    if bytes[index] == b'"'
+                        && count_following_bytes(bytes, index + 1, b'#') == hashes
                     {
+                        for _ in 0..1 + hashes {
+                            masked.push(' ');
+                        }
                         index += 1 + hashes;
                         state.string = None;
                     } else {
-                        index += 1;
+                        advance_masked_char(line, &mut index, &mut masked);
                     }
                 }
                 SourceStringState::KotlinTriple => {
-                    if starts_with(&characters, index, &['"', '"', '"']) {
+                    if bytes[index..].starts_with(b"\"\"\"") {
+                        masked.push_str("   ");
                         index += 3;
                         state.string = None;
                     } else {
-                        index += 1;
+                        advance_masked_char(line, &mut index, &mut masked);
                     }
                 }
             }
@@ -76,96 +89,123 @@ pub(super) fn mask_source_line(
         }
 
         if state.block_comment_depth > 0 {
-            if starts_with(&characters, index, &['/', '*']) {
+            if bytes[index..].starts_with(b"/*") {
                 state.block_comment_depth += 1;
+                masked.push_str("  ");
                 index += 2;
-            } else if starts_with(&characters, index, &['*', '/']) {
+            } else if bytes[index..].starts_with(b"*/") {
                 state.block_comment_depth -= 1;
+                masked.push_str("  ");
                 index += 2;
             } else {
-                index += 1;
+                advance_masked_char(line, &mut index, &mut masked);
             }
             continue;
         }
 
-        if starts_with(&characters, index, &['/', '/']) {
+        if bytes[index..].starts_with(b"//") {
+            for _ in line[index..].chars() {
+                masked.push(' ');
+            }
             break;
         }
-        if starts_with(&characters, index, &['/', '*']) {
+        if bytes[index..].starts_with(b"/*") {
             state.block_comment_depth = 1;
+            masked.push_str("  ");
             index += 2;
             continue;
         }
         if extension == "rs"
-            && let Some((quote_index, hashes)) = rust_raw_string_start(&characters, index)
+            && let Some((quote_index, hashes)) = rust_raw_string_start(bytes, index)
         {
+            for _ in index..=quote_index {
+                masked.push(' ');
+            }
             index = quote_index + 1;
             state.string = Some(SourceStringState::RustRaw { hashes });
             continue;
         }
-        if matches!(extension, "kt" | "kts") && starts_with(&characters, index, &['"', '"', '"']) {
+        if matches!(extension, "kt" | "kts") && bytes[index..].starts_with(b"\"\"\"") {
+            masked.push_str("   ");
             index += 3;
             state.string = Some(SourceStringState::KotlinTriple);
             continue;
         }
-        if characters[index] == '"'
-            || (characters[index] == '\'' && is_char_literal_start(&characters, index, extension))
+        if bytes[index] == b'"'
+            || (bytes[index] == b'\'' && is_char_literal_start(line, index, extension))
         {
             state.string = Some(SourceStringState::Quoted {
-                delimiter: characters[index],
+                delimiter: bytes[index],
                 escaped: false,
             });
+            masked.push(' ');
             index += 1;
             continue;
         }
 
-        masked[index] = characters[index];
-        index += 1;
+        if bytes[index] < 0x80 {
+            masked.push(bytes[index] as char);
+            index += 1;
+        } else {
+            let ch = line[index..].chars().next().unwrap();
+            masked.push(ch);
+            index += ch.len_utf8();
+        }
     }
 
-    masked.into_iter().collect()
+    Cow::Owned(masked)
 }
 
-fn starts_with(characters: &[char], index: usize, pattern: &[char]) -> bool {
-    characters
-        .get(index..index.saturating_add(pattern.len()))
-        .is_some_and(|window| window == pattern)
+fn advance_masked_char(line: &str, index: &mut usize, masked: &mut String) {
+    let b = line.as_bytes()[*index];
+    *index += if b < 0x80 {
+        1
+    } else {
+        line[*index..].chars().next().unwrap().len_utf8()
+    };
+    masked.push(' ');
 }
 
-fn count_following(characters: &[char], mut index: usize, expected: char) -> usize {
+fn count_following_bytes(bytes: &[u8], mut index: usize, expected: u8) -> usize {
     let mut count = 0;
-    while characters.get(index) == Some(&expected) {
+    while bytes.get(index) == Some(&expected) {
         count += 1;
         index += 1;
     }
     count
 }
 
-fn rust_raw_string_start(characters: &[char], index: usize) -> Option<(usize, usize)> {
-    if characters.get(index) != Some(&'r') {
+fn rust_raw_string_start(bytes: &[u8], index: usize) -> Option<(usize, usize)> {
+    if bytes.get(index) != Some(&b'r') {
         return None;
     }
-    let mut quote_index = index + 1;
-    let hashes = count_following(characters, quote_index, '#');
-    quote_index += hashes;
-    (characters.get(quote_index) == Some(&'"')).then_some((quote_index, hashes))
+    let hashes = count_following_bytes(bytes, index + 1, b'#');
+    let quote_index = index + 1 + hashes;
+    (bytes.get(quote_index) == Some(&b'"')).then_some((quote_index, hashes))
 }
 
-fn is_char_literal_start(characters: &[char], index: usize, extension: &str) -> bool {
+fn is_char_literal_start(line: &str, index: usize, extension: &str) -> bool {
+    let rest = &line[index + 1..];
     if extension == "rs" {
-        if characters.get(index + 1) == Some(&'\\') {
-            let mut cursor = index + 2;
-            while cursor < characters.len() && characters[cursor] != '\'' {
-                if characters[cursor].is_whitespace() {
+        if let Some(after_backslash) = rest.strip_prefix('\\') {
+            for ch in after_backslash.chars() {
+                if ch == '\'' {
+                    return true;
+                }
+                if ch.is_whitespace() {
                     return false;
                 }
-                cursor += 1;
             }
-            return characters.get(cursor) == Some(&'\'');
+            return false;
         }
-        return characters.get(index + 2) == Some(&'\'');
+        let mut chars = rest.chars();
+        return chars.next().is_some() && chars.next() == Some('\'');
     }
-    matches!(extension, "kt" | "kts") && characters.get(index + 2) == Some(&'\'')
+    if matches!(extension, "kt" | "kts") {
+        let mut chars = rest.chars();
+        return chars.next().is_some() && chars.next() == Some('\'');
+    }
+    false
 }
 
 fn is_identifier_character(character: char) -> bool {

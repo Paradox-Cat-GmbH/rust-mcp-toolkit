@@ -31,41 +31,19 @@ impl Jira {
         ca: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<Self> {
-        let origin = Url::parse(site).map_err(|_| anyhow::anyhow!("Invalid --jira-site"))?;
-        anyhow::ensure!(
-            origin.scheme() == "https"
-                && origin.host_str().is_some()
-                && origin.username().is_empty()
-                && origin.password().is_none()
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none(),
-            "--jira-site must be a bare HTTPS origin without credentials, path, query or fragment"
-        );
-        anyhow::ensure!(
-            !token.is_empty()
-                && token.len() <= 8192
-                && token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b)),
-            "Invalid JIRA_API_TOKEN"
-        );
+        let origin = cmd_mcp::parse_bare_https_origin(
+            site,
+            "--jira-site",
+            false,
+            "--jira-site must be a bare HTTPS origin without credentials, path, query or fragment",
+        )?;
+        cmd_mcp::validate_api_token(&token, "JIRA_API_TOKEN")?;
         // Never replay a possibly accepted PUT: disable Reqwest retries and
         // the legacy Hyper pool, whose reused-connection retry can occur
         // before any request bytes are written.
-        let mut builder = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .pool_max_idle_per_host(0)
-            .retry(reqwest::retry::never())
-            .timeout(timeout)
-            .connect_timeout(timeout);
-        if let Some(path) = ca {
-            builder = builder
-                .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(path)?)?);
-        }
+        let client = cmd_mcp::build_fixed_origin_client(ca, None, "Jira", timeout, true, true)?;
         Ok(Self {
-            client: builder.build()?,
+            client,
             origin,
             token: Arc::new(token),
         })
@@ -111,19 +89,7 @@ impl Jira {
         if !response.status().is_success() {
             return Err(self.validation_error(response, &[issue.to_owned()]).await);
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if content_type != "application/json"
-            && !(content_type.starts_with("application/") && content_type.ends_with("+json"))
-        {
+        if !cmd_mcp::is_json_media_type(&cmd_mcp::response_media_type(&response)) {
             return Err("Jira current-user response was not JSON".into());
         }
         if response
@@ -429,76 +395,24 @@ impl Jira {
         fixed_operation: bool,
     ) -> Result<serde_json::Value, String> {
         let mut response = self.get(path, query, fixed_operation).await?;
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !(content_type == "application/json"
-            || content_type.starts_with("application/") && content_type.ends_with("+json")
-            || content_type.starts_with("text/"))
-        {
+        let content_type = cmd_mcp::response_media_type(&response);
+        let is_json = cmd_mcp::is_json_media_type(&content_type);
+        if !is_json && !content_type.starts_with("text/") {
             return Err(
                 "GET supports text/JSON only; use attachment_id + save_as for binary downloads"
                     .into(),
             );
         }
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            if error.is_timeout() {
-                "Jira GET timed out"
-            } else {
-                "Jira response read failed"
-            }
-        })? {
-            body.push(&chunk);
-        }
-        if body.overflowed() {
-            return Err("Jira response output limit exceeded".into());
-        }
-        let bytes = std::mem::take(body).into_bytes();
+        let bytes = cmd_mcp::read_bounded_tail(&mut response, body, "Jira").await?;
         let text = String::from_utf8(bytes).map_err(|_| "Response is not UTF-8 text")?;
         // Redact parsed JSON strings/keys too: JSON escapes cannot hide the token.
-        let mut value = if content_type == "application/json" || content_type.ends_with("+json") {
+        let mut value = if is_json {
             serde_json::from_str(&text).map_err(|_| "Jira returned malformed JSON")?
         } else {
             serde_json::Value::String(text)
         };
-        self.redact(&mut value)?;
+        cmd_mcp::redact_json_secrets(&mut value, &[self.token.as_str()], "Jira")?;
         Ok(value)
-    }
-
-    fn redact(&self, value: &mut serde_json::Value) -> Result<(), &'static str> {
-        match value {
-            serde_json::Value::String(text) => {
-                *text = text.replace(self.token.as_str(), "[REDACTED]")
-            }
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    self.redact(item)?;
-                }
-            }
-            serde_json::Value::Object(object) => {
-                let old = std::mem::take(object);
-                for (key, mut item) in old {
-                    self.redact(&mut item)?;
-                    if object
-                        .insert(key.replace(self.token.as_str(), "[REDACTED]"), item)
-                        .is_some()
-                    {
-                        return Err(
-                            "Jira response withheld: credential redaction would collide object keys",
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     pub(crate) fn response_error(

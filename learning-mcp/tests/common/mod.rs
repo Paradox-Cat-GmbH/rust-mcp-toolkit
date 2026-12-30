@@ -10,17 +10,44 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
+use test_support::process as companion_path;
 use tokio::{
     process::Command,
     runtime::{Builder, Runtime},
     time::timeout,
 };
-#[path = "../../../cmd-mcp/tests/support/cli_response.rs"]
-mod cli_response;
-#[path = "../../../cmd-mcp/tests/support/companion_path.rs"]
-mod companion_path;
+pub(crate) mod cli_response {
+    pub(crate) use test_support::responses::{cli_arguments as arguments, decode_cli as decode};
+}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) fn mcp_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_learning-mcp"));
+    command
+        .env(
+            "PATH",
+            companion_path::path_with_companion(
+                env!("CARGO_BIN_EXE_learning-cli"),
+                std::env::var_os("PATH"),
+            ),
+        )
+        .kill_on_drop(true);
+    command
+}
+
+pub(crate) async fn start_http(
+    root: &Path,
+    extra_args: &[&str],
+) -> (
+    String,
+    RunningService<RoleClient, ()>,
+    tokio::process::Child,
+) {
+    let mut command = mcp_command();
+    command.current_dir(root).args(extra_args);
+    test_support::mcp::spawn_http(command, Duration::from_secs(15)).await
+}
 
 pub(crate) struct Client {
     // Keep the runtime alive while the child transport is closed and dropped.
@@ -29,17 +56,8 @@ pub(crate) struct Client {
 }
 impl Client {
     pub(crate) fn new(root: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_learning-mcp"));
-        command
-            .current_dir(root)
-            .env(
-                "PATH",
-                companion_path::path_with_companion(
-                    env!("CARGO_BIN_EXE_learning-cli"),
-                    std::env::var_os("PATH"),
-                ),
-            )
-            .kill_on_drop(true);
+        let mut command = mcp_command();
+        command.current_dir(root);
         Self::new_with_command(command)
     }
     pub(crate) fn new_with_command(command: Command) -> Self {
@@ -93,6 +111,40 @@ impl Client {
         assert!(text.len() <= cmd_mcp::OUTPUT_LIMIT);
         assert!(from_str::<Value>(text).is_err());
         cli_response::decode(&from_value(result).unwrap()).unwrap()
+    }
+    pub(crate) fn check(&mut self) -> Value {
+        self.call("validate", json!({"as_of": "2026-01-10"}))
+    }
+    pub(crate) fn repair(&mut self) -> Value {
+        self.call("validate", json!({"repair": true, "as_of": "2026-01-10"}))
+    }
+    pub(crate) fn subjects(&mut self) -> Value {
+        self.call("list_subjects", json!({"as_of": "2026-01-10"}))
+    }
+}
+
+pub(crate) fn has_rule(result: &Value, rule: &str) -> bool {
+    result["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["rule"] == rule)
+}
+
+pub(crate) fn snapshot_files(root: &Path, extra: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
+    source_paths(root)
+        .into_iter()
+        .chain(extra.iter().map(|p| root.join(p)))
+        .map(|p| {
+            let bytes = fs::read(&p).unwrap();
+            (p, bytes)
+        })
+        .collect()
+}
+
+pub(crate) fn assert_snapshot(snapshots: &[(PathBuf, Vec<u8>)]) {
+    for (path, bytes) in snapshots {
+        assert_eq!(fs::read(path).unwrap(), *bytes);
     }
 }
 impl Drop for Client {

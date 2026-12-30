@@ -1,106 +1,9 @@
-use rmcp::{
-    ServiceExt,
-    model::CallToolRequestParams,
-    service::{RoleClient, RunningService},
-    transport::StreamableHttpClientTransport,
-};
+use crate::stdio::{snapshot, start_http, structured_response};
 use serde_json::json;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
+use test_support::mcp::{call_text, call_tool, connect_http, stop_http, tool_names};
 
-#[path = "../../cmd-mcp/tests/support/companion_path.rs"]
-mod companion_path;
-#[path = "../../cmd-mcp/tests/support/cli_response.rs"]
-mod structured_response;
-
-type HttpClient = RunningService<RoleClient, ()>;
-
-#[derive(Debug, PartialEq, Eq)]
-struct SnapshotEntry {
-    kind: &'static str,
-    bytes: Vec<u8>,
-    permissions: std::fs::Permissions,
-}
-fn snapshot(
-    root: &std::path::Path,
-) -> std::collections::BTreeMap<std::path::PathBuf, SnapshotEntry> {
-    fn walk(
-        root: &std::path::Path,
-        path: &std::path::Path,
-        entries: &mut std::collections::BTreeMap<std::path::PathBuf, SnapshotEntry>,
-    ) {
-        let metadata = std::fs::symlink_metadata(path).unwrap();
-        let (kind, bytes) = if metadata.file_type().is_symlink() {
-            (
-                "symlink",
-                std::fs::read_link(path)
-                    .unwrap()
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .to_vec(),
-            )
-        } else if metadata.is_file() {
-            ("file", std::fs::read(path).unwrap())
-        } else if metadata.is_dir() {
-            ("directory", Vec::new())
-        } else {
-            ("special", Vec::new())
-        };
-        entries.insert(
-            path.strip_prefix(root).unwrap().to_owned(),
-            SnapshotEntry {
-                kind,
-                bytes,
-                permissions: metadata.permissions(),
-            },
-        );
-        if metadata.is_dir() {
-            for entry in std::fs::read_dir(path).unwrap() {
-                walk(root, &entry.unwrap().path(), entries);
-            }
-        }
-    }
-    let mut entries = std::collections::BTreeMap::new();
-    walk(root, root, &mut entries);
-    entries
-}
-
-async fn start_http(root: &Path) -> (String, HttpClient, tokio::process::Child) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_spec-mcp"))
-        .current_dir(root)
-        .env(
-            "PATH",
-            companion_path::path_with_companion(
-                env!("CARGO_BIN_EXE_spec-cli"),
-                std::env::var_os("PATH"),
-            ),
-        )
-        .args(["--bind", &address.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let url = format!("http://{address}/mcp");
-    let mut connected = None;
-    for _ in 0..100 {
-        if let Ok(Ok(client)) = tokio::time::timeout(
-            Duration::from_secs(2),
-            ().serve(StreamableHttpClientTransport::from_uri(url.clone())),
-        )
-        .await
-        {
-            connected = Some(client);
-            break;
-        }
-        assert!(child.try_wait().unwrap().is_none());
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    (url, connected.expect("Spec HTTP startup"), child)
-}
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 // Requirement: (SPEC-010) | specs/spec-mcp/spec.md#requirement-spec-010-cli-frontends
 // The Spec package wires the same command adapter over independent HTTP sessions.
@@ -119,62 +22,26 @@ async fn start_http(root: &Path) -> (String, HttpClient, tokio::process::Child) 
 #[tokio::test]
 async fn http_adapter_sessions_and_bind_rejections() {
     let root = tempfile::tempdir().unwrap();
-    let (url, mut a, mut child) = start_http(root.path()).await;
-    let mut b = ().serve(StreamableHttpClientTransport::from_uri(url)).await.unwrap();
+    let (url, mut a, child) = start_http(root.path(), &[]).await;
+    let b = connect_http(&url, TIMEOUT).await;
     for client in [&a, &b] {
-        let tools = client.peer().list_tools(Default::default()).await.unwrap();
-        assert_eq!(tools.tools.len(), 1);
-        assert_eq!(tools.tools[0].name, "spec_command");
-        let result = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("spec_command")
-                    .with_arguments(json!({"args":["--help"]}).as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
-        let text = &result.content[0].as_text().unwrap().text;
+        assert_eq!(tool_names(client).await, ["spec_command"]);
+        let text = call_text(client, "spec_command", json!({"args":["--help"]}), TIMEOUT).await;
         assert!(text.starts_with("exit_code: 0") && text.contains("spec-auth"));
     }
-    let result = a
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("spec_command")
-                .with_arguments(json!({"args":["setup"]}).as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    assert!(
-        result.content[0]
-            .as_text()
-            .unwrap()
-            .text
-            .starts_with("exit_code: 0")
-    );
+    let text = call_text(&a, "spec_command", json!({"args":["setup"]}), TIMEOUT).await;
+    assert!(text.starts_with("exit_code: 0"));
     let marker = std::fs::read(root.path().join("AGENTS.md")).unwrap();
     a.close().await.unwrap();
-    let result = b
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("spec_command").with_arguments(
-                json!({"args":["list-milestones"]})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await
-        .unwrap();
-    assert!(
-        result.content[0]
-            .as_text()
-            .unwrap()
-            .text
-            .contains("milestones: []")
-    );
-    b.close().await.unwrap();
-    child.kill().await.unwrap();
-    child.wait().await.unwrap();
+    let text = call_text(
+        &b,
+        "spec_command",
+        json!({"args":["list-milestones"]}),
+        TIMEOUT,
+    )
+    .await;
+    assert!(text.contains("milestones: []"));
+    stop_http(b, child).await;
     for bind in ["0.0.0.0:0", "[::]:0", "localhost:0"] {
         let before = snapshot(root.path());
         let output = tokio::time::timeout(
@@ -227,21 +94,12 @@ async fn http_rejects_symlinked_capability_directory() {
     std::os::unix::fs::symlink(&target_directory, root.path().join("specs/demo")).unwrap();
     let overview_before = std::fs::read(root.path().join("specs/README.md")).unwrap();
 
-    let (_url, mut client, mut child) = start_http(root.path()).await;
+    let (_url, client, child) = start_http(root.path(), &[]).await;
     let arguments = structured_response::arguments(
         "spec_command",
-        json!({
-            "args": ["validate", "--cwd", root.path().to_str().unwrap()]
-        }),
-    )
-    .as_object()
-    .unwrap()
-    .clone();
-    let response = client
-        .peer()
-        .call_tool(CallToolRequestParams::new("spec_command").with_arguments(arguments))
-        .await
-        .unwrap();
+        json!({ "args": ["validate", "--cwd", root.path().to_str().unwrap()] }),
+    );
+    let response = call_tool(&client, "spec_command", arguments, TIMEOUT).await;
     let result = structured_response::decode(&response).unwrap();
     assert_eq!(result["valid"], false, "{result}");
     assert_eq!(result["repaired"], false, "{result}");
@@ -254,7 +112,5 @@ async fn http_rejects_symlinked_capability_directory() {
         std::fs::read(root.path().join("specs/README.md")).unwrap(),
         overview_before
     );
-    client.close().await.unwrap();
-    child.kill().await.unwrap();
-    child.wait().await.unwrap();
+    stop_http(client, child).await;
 }

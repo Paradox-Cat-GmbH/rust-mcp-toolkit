@@ -230,21 +230,6 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     cmd_mcp::RestToolRegistry::build("zuul", specs)
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    /// Case-insensitive substring over path/category/summary, at most 256 bytes.
-    search: Option<String>,
-    /// Exact category returned by overview.
-    category: Option<String>,
-    /// Exact template including placeholders, alone (not a concrete path).
-    path: Option<String>,
-    /// Zero-based offset into matching summaries.
-    offset: Option<usize>,
-    /// Default 20, range 1..=50.
-    limit: Option<usize>,
-}
-
 fn matches(template: &str, path: &str) -> bool {
     let expected: Vec<_> = template.split('/').collect();
     let actual: Vec<_> = path.split('/').collect();
@@ -288,13 +273,10 @@ pub(crate) fn authorize_get(path: &str, query: &BTreeMap<String, String>) -> Res
     }
     for (key, value) in query {
         if matches!(key.as_str(), "limit" | "skip" | "idx_min" | "idx_max") {
-            let number = (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| value.parse::<u64>().ok())
-                .flatten();
             let valid = if key == "limit" {
-                number.is_some_and(|n| (1..=200).contains(&n))
+                cmd_mcp::decimal_in_range(value, 1, 200)
             } else {
-                number.is_some_and(|n| n <= u32::MAX as u64)
+                cmd_mcp::decimal_in_range(value, 0, u32::MAX as u64)
             };
             if !valid {
                 return Err("limit must be 1..200; skip/idx_min/idx_max must be nonnegative decimals at most 4294967295 (wrapper policy)".into());
@@ -318,13 +300,9 @@ fn example(e: &Endpoint) -> Value {
     }
 }
 
-pub(crate) fn respond(request: Request) -> Result<Value, String> {
-    if let Some(path) = request.path {
-        if request.search.is_some()
-            || request.category.is_some()
-            || request.offset.is_some()
-            || request.limit.is_some()
-        {
+pub(crate) fn respond(request: cmd_mcp::CatalogQuery) -> Result<Value, String> {
+    if let Some(path) = request.path.as_deref() {
+        if request.has_list_filters() {
             return Err("Use exact path alone, or search/category with offset/limit".into());
         }
         let e = ENDPOINTS
@@ -337,11 +315,7 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             "guidance":"Use unencoded ASCII names (letters, digits, dot, underscore, hyphen); only project names may contain slash-separated components. Empty/dot/traversal components, all percent encodings, and administrative action segments are blocked even within names. UUID is an opaque safe segment, not a validated UUID format. Narrow history with project/job/pipeline filters. limit 1..200; skip/idx_min/idx_max 0..4294967295 are wrapper bounds, not upstream limits. Other filter values are passed as strings. Query encoding is automatic. One remote page per call; never follow log_url, artifacts or other returned links. Status response format may change. Project slash routing depends on deployment/proxy compatibility; no live deployment compatibility claim."}),
         );
     }
-    if request.search.is_none()
-        && request.category.is_none()
-        && request.offset.is_none()
-        && request.limit.is_none()
-    {
+    if request.is_overview() {
         return Ok(
             json!({"source":SOURCE,"reference_kind":"Curated upstream 14.3.0 subset, not live version/permission discovery",
             "endpoint_count":ENDPOINTS.len(),"categories":CATEGORIES,
@@ -351,42 +325,20 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             "limits":"16 MiB raw/serialized responses; explicit redacted incomplete errors on overflow. No automatic pagination. Deadline default 300 seconds, range 1..1800. Use bounded history limit/skip. Status schema is unstable."}),
         );
     }
-    let limit = request.limit.unwrap_or(20);
-    if !(1..=50).contains(&limit)
-        || request.search.as_ref().is_some_and(|s| s.len() > 256)
-        || request
-            .category
-            .as_ref()
-            .is_some_and(|c| !CATEGORIES.contains(&c.as_str()))
-    {
-        return Err(
-            "Invalid category/search/limit; limit must be 1..50 and search at most 256 bytes"
-                .into(),
-        );
-    }
-    let search = request.search.unwrap_or_default().to_ascii_lowercase();
-    let entries: Vec<_> = ENDPOINTS
+    let rows: Vec<_> = ENDPOINTS
         .iter()
-        .filter(|e| {
-            request.category.as_ref().is_none_or(|c| c == e.category)
-                && format!("{} {} {}", e.path, e.category, e.summary)
-                    .to_ascii_lowercase()
-                    .contains(&search)
+        .map(|e| cmd_mcp::CatalogSummaryRow {
+            path: e.path,
+            category: e.category,
+            summary: e.summary,
         })
         .collect();
-    let offset = request.offset.unwrap_or(0);
-    if offset > entries.len() {
-        return Err("offset exceeds matching endpoint count".into());
-    }
-    let page: Vec<_> = entries
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(|e| json!({"path":e.path,"category":e.category,"summary":e.summary}))
-        .collect();
-    let next = offset + page.len();
-    Ok(
-        json!({"source":SOURCE,"total":entries.len(),"offset":offset,"endpoints":page,
-        "next_offset":if next < entries.len() {Some(next)} else {None}}),
+    cmd_mcp::filter_and_paginate_catalog(
+        &rows,
+        &request,
+        Some(CATEGORIES),
+        false,
+        Some(SOURCE),
+        "Invalid category/search/limit; limit must be 1..50 and search at most 256 bytes",
     )
 }

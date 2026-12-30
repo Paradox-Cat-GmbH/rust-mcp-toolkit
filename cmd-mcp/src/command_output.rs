@@ -6,6 +6,8 @@ use crate::{
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
+const PIPE_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Execute once with closed stdin and concurrently drain both pipes. A deadline
 /// covers both child and inherited pipes; cancellation kills the direct child.
 pub async fn run_cmd(
@@ -46,22 +48,26 @@ pub async fn run_cmd_with_stdin(
     let mut capture = Capture::default();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
-    let mut out_buf = [0; 8192];
-    let mut err_buf = [0; 8192];
+    let mut out_buf = vec![0u8; PIPE_BUFFER_BYTES];
+    let mut err_buf = vec![0u8; PIPE_BUFFER_BYTES];
     let mut out_done = false;
     let mut err_done = false;
     let mut exited = false;
     let mut result = CmdResult::default();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(PROGRESS_CHANNEL_CAPACITY);
-    let progress_task = progress.map(|reporter| {
-        tokio::spawn(async move {
-            let mut count = 0;
-            while let Some(message) = rx.recv().await {
-                count += 1;
-                reporter.notify_progress(count as f64, message).await;
-            }
-        })
-    });
+    let (progress_tx, progress_task) = match progress {
+        Some(reporter) => {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(PROGRESS_CHANNEL_CAPACITY);
+            let task = tokio::spawn(async move {
+                let mut count = 0;
+                while let Some(message) = rx.recv().await {
+                    count += 1;
+                    reporter.notify_progress(count as f64, message).await;
+                }
+            });
+            (Some(tx), Some(task))
+        }
+        None => (None, None),
+    };
     struct Delivery(Option<tokio::task::JoinHandle<()>>);
     impl Drop for Delivery {
         fn drop(&mut self) {
@@ -94,10 +100,10 @@ pub async fn run_cmd_with_stdin(
                     }
                 }
                 read = stdout.read(&mut out_buf), if !out_done => {
-                    accept(read, false, &out_buf, &mut out_done, &mut capture, &mut result, &tx);
+                    accept(read, false, &out_buf, &mut out_done, &mut capture, &mut result, progress_tx.as_ref());
                 }
                 read = stderr.read(&mut err_buf), if !err_done => {
-                    accept(read, true, &err_buf, &mut err_done, &mut capture, &mut result, &tx);
+                    accept(read, true, &err_buf, &mut err_done, &mut capture, &mut result, progress_tx.as_ref());
                 }
             }
         }
@@ -128,14 +134,17 @@ fn accept(
     done: &mut bool,
     capture: &mut Capture,
     result: &mut CmdResult,
-    progress: &tokio::sync::mpsc::Sender<String>,
+    progress: Option<&tokio::sync::mpsc::Sender<String>>,
 ) {
     match read {
         Ok(0) => *done = true,
         Ok(count) => {
             capture.push(stderr, &buffer[..count]);
-            let _ =
-                progress.try_send(String::from_utf8_lossy(&buffer[..count.min(1500)]).into_owned());
+            if let Some(tx) = progress
+                && let Ok(permit) = tx.try_reserve()
+            {
+                permit.send(String::from_utf8_lossy(&buffer[..count.min(1500)]).into_owned());
+            }
         }
         Err(error) => {
             *done = true;

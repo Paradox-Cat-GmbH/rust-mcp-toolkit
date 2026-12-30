@@ -1,0 +1,22 @@
+[package]
+name = "test-support"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared workspace black-box E2E test fixtures and harnesses"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0.103"
+cmd-mcp = { path = "../cmd-mcp" }
+rcgen = "0.14"
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
+rmcp = { workspace = true, features = ["default", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde_json = "1.0.140"
+serde_yaml_ng = "0.10"
+tempfile = "3.27"
+tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = "0.26"
+
+[lints]
+workspace = true

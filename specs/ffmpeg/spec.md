@@ -55,7 +55,7 @@ Only the literal `ffmpeg` binary is spawned via `Command::new("ffmpeg")` with
 - **WHEN** a valid request supplies `args: ["-i", "recording.h264", "-c:v", "copy", "converted.mp4"]`
 - **THEN** the spawned command is `ffmpeg -nostdin -n -f h264 -i <sandbox>/recording.h264 -c:v copy -f mp4 <sandbox>/converted.mp4` with absolute sandbox paths
 - **Implementation:** [`validate_run_ffmpeg`](../../ffmpeg-mcp/src/ffmpeg/policy.rs), [`build_ffmpeg_command`](../../ffmpeg-mcp/src/ffmpeg/policy.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-001-b) No shell and no other program are involved
 - **WHEN** any request runs
@@ -67,7 +67,7 @@ Only the literal `ffmpeg` binary is spawned via `Command::new("ffmpeg")` with
 - **WHEN** the server's startup directory is moved or becomes unavailable before a request, including when a replacement directory appears at the old pathname
 - **THEN** the request fails before path validation or ffmpeg spawn with an actionable `Server root pathname changed` error, and does not read from or write to the replacement directory
 - **Implementation:** [`FfmpegServer::run_ffmpeg`](../../ffmpeg-mcp/src/ffmpeg/server.rs)
-- **Tests:** [`real_ffmpeg_mcp_rejects_replaced_startup_root`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_rejects_replaced_startup_root`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: FFMPEG-002 Sandbox-relative path validation
 Input and output paths MUST be relative to the sandbox root. Empty paths,
@@ -81,7 +81,7 @@ sandbox, and the output itself must not exist (including as a symlink).
 - **WHEN** an input names `../example-recording.h264`
 - **THEN** the request fails with a path-validation error and no file is created
 - **Implementation:** [`validate_relative_path`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-002-b) Missing and non-regular inputs are rejected
 - **WHEN** the input does not exist or names a directory
@@ -99,7 +99,7 @@ sandbox, and the output itself must not exist (including as a symlink).
 - **WHEN** the output path already exists as a regular file
 - **THEN** the request fails with an already-exists error and nothing is overwritten
 - **Implementation:** [`resolve_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-002-e) Missing or non-directory output parents are rejected
 - **WHEN** the output's parent does not exist or is not a directory
@@ -119,13 +119,13 @@ are unreachable because only `.h264`/`.264` names are accepted.
 - **WHEN** valid `.h264` and `.264` fixtures are converted to `.mp4` outputs
 - **THEN** both invocations are accepted and create outputs
 - **Implementation:** [`resolve_input`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs), [`resolve_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-003-b) Selected non-H264 inputs and non-MP4 outputs are rejected
 - **WHEN** the input is `notes.txt` or `playlist.m3u8`, or the output is `converted.mov`
 - **THEN** each request fails with the extension error
 - **Implementation:** [`resolve_input`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs), [`resolve_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-003-c) Exactly one input and one final output are required
 - **WHEN** a request has no `-i`, two `-i` arguments, no output, or a positional after the output
@@ -151,7 +151,7 @@ such as `-filter:v`, `-pass:1`, `-hwaccel:v`, and `-x264-params:v`.
 - **WHEN** a request includes the tested overwrite, two-pass, x264/x265 parameter, or hardware/device controls
 - **THEN** each request fails with the blocked-option error and no requested output is created; the tested x264/x265 parameter cases also leave their named passlog files absent
 - **Implementation:** [`BLOCKED_OPTIONS`](../../ffmpeg-mcp/src/ffmpeg/policy.rs), [`is_blocked_option`](../../ffmpeg-mcp/src/ffmpeg/policy.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-004-b) Per-stream variants are covered
 - **WHEN** a request includes `-filter:v`, `-pass:v`, `-hwaccel:v`, `-x264-params:v`, or `-dump_attachment:t`
@@ -169,7 +169,7 @@ format names (`h264`, `mp4`) are rejected as caller-supplied values.
 - **WHEN** a request includes the caller-supplied `-f mp4` token
 - **THEN** the request fails with the `-f is not allowed` error naming the supplied value
 - **Implementation:** [`validate_run_ffmpeg`](../../ffmpeg-mcp/src/ffmpeg/policy.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: FFMPEG-006 Output pattern characters rejected
 Output paths MUST NOT contain sequence (`%`), glob, or multi-file pattern
@@ -180,7 +180,7 @@ multiple output files.
 - **WHEN** the output is `sequence-%02d.mp4`
 - **THEN** the request fails with the pattern error and no file is created
 - **Implementation:** [`resolve_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: FFMPEG-007 Ambiguous argument forms rejected
 Ambiguous forms fail closed: `-` (stdin/stdout) as an argument; GNU-style `--`
@@ -216,13 +216,13 @@ validation.
 - **WHEN** ffmpeg exits zero and the produced file is a non-empty regular MP4 below the sandbox, including when the startup directory is an actual registered Git linked checkout
 - **THEN** the request succeeds and the output exists below that sandbox checkout rather than being redirected to the main repository
 - **Implementation:** [`validate_created_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_ffmpeg_mcp_converts_fixture_without_overwrite_traversal_or_blocked_options`](../../ffmpeg-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (FFMPEG-008-b) Reported success without a valid output fails
 - **WHEN** ffmpeg exits zero but the output is missing, empty, not a regular file, or outside the sandbox
 - **THEN** the request fails with an `ffmpeg reported success but ...` error
 - **Implementation:** [`validate_created_output`](../../ffmpeg-mcp/src/ffmpeg/sandbox.rs)
-- **Tests:** [`missing_output_preserves_diagnostics`](../../ffmpeg-mcp/tests/complete_output.rs), [`reported_success_requires_a_valid_output`](../../ffmpeg-mcp/tests/complete_output.rs)
+- **Tests:** [`missing_output_preserves_diagnostics`](../../ffmpeg-mcp/tests/integration/complete_output.rs), [`reported_success_requires_a_valid_output`](../../ffmpeg-mcp/tests/integration/complete_output.rs)
 
 ### Requirement: FFMPEG-009 Loopback-only HTTP
 `--bind` SHALL accept only numeric loopback addresses (IPv4 or IPv6); hostnames and

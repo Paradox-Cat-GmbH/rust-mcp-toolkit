@@ -8,139 +8,50 @@
 #[path = "support/native_opencode.rs"]
 mod native_opencode;
 
-use rmcp as mcp_sdk;
-#[path = "../../cmd-mcp/tests/support/mcp_sdk.rs"]
-mod mcp_client;
 use native_opencode::{Harness, NativeCall};
-use rmcp::service::ServiceError;
 use rmcp::{
     model::CallToolRequestParams,
-    service::{RoleClient, RunningService},
+    service::{RoleClient, RunningService, ServiceError},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-};
+use test_support::mcp::BoundedStdioClient;
+use tokio::process::Command;
 
 type Client = RunningService<RoleClient, ()>;
 
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MCP_FRAME_LIMIT: usize = 16 * 1024 * 1024;
 
-struct RawStdioClient {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
+async fn start_raw_stdio(command: Command) -> BoundedStdioClient {
+    // Exercise envelope accounting beyond the usual short numeric client IDs.
+    BoundedStdioClient::start(
+        command,
+        "opencode-mcp-raw-e2e",
+        MCP_FRAME_LIMIT,
+        "request-id-".repeat(1024),
+        MCP_REQUEST_TIMEOUT,
+    )
+    .await
 }
 
-impl RawStdioClient {
-    async fn start(mut command: Command) -> Self {
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().expect("spawn production MCP stdio binary");
-        let stdin = child.stdin.take().expect("production MCP stdin");
-        let stdout = child.stdout.take().expect("production MCP stdout");
-        let mut client = Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            next_id: 1,
-        };
-        let initialized = client
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion":"2025-11-25",
-                    "capabilities":{},
-                    "clientInfo":{"name":"opencode-mcp-raw-e2e","version":"1"}
-                }),
-                MCP_REQUEST_TIMEOUT,
-            )
-            .await;
-        assert!(initialized.get("error").is_none(), "{initialized}");
-        assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
-        client.notify_initialized().await;
-        client
+fn export_call(mode: &str, id: &str) -> (&'static str, Value) {
+    if mode == "direct" {
+        (
+            "opencode_command",
+            json!({"args":["session", "export", id, "--sanitize"]}),
+        )
+    } else {
+        ("opencode_session_export", json!({"id":id, "sanitize":true}))
     }
+}
 
-    async fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Value {
-        // Exercise envelope accounting beyond the usual short numeric client IDs.
-        let id = format!("{}:{}", self.next_id, "request-id-".repeat(1024));
-        self.next_id += 1;
-        self.send_message(json!({
-            "jsonrpc":"2.0",
-            "id":id,
-            "method":method,
-            "params":params
-        }))
-        .await;
-
-        let line = tokio::time::timeout(timeout, self.read_frame())
-            .await
-            .expect("raw MCP response timeout");
-        let response: Value = serde_json::from_slice(&line)
-            .unwrap_or_else(|error| panic!("invalid raw MCP response: {error}"));
-        assert_eq!(response["id"], id);
-        response
-    }
-
-    async fn read_frame(&mut self) -> Vec<u8> {
-        let mut frame = Vec::new();
-        loop {
-            let bytes = self.stdout.fill_buf().await.expect("read MCP stdout");
-            assert!(!bytes.is_empty(), "MCP stdio closed before responding");
-            let boundary = bytes.iter().position(|&byte| byte == b'\n');
-            let consumed = boundary.map_or(bytes.len(), |index| index + 1);
-            assert!(
-                frame.len() + consumed < MCP_FRAME_LIMIT,
-                "MCP server wrote 16 MiB to stdout without a safe message boundary"
-            );
-            frame.extend_from_slice(&bytes[..consumed]);
-            self.stdout.consume(consumed);
-            if boundary.is_some() {
-                return frame;
-            }
-        }
-    }
-
-    async fn notify_initialized(&mut self) {
-        self.send_message(json!({
-            "jsonrpc":"2.0",
-            "method":"notifications/initialized"
-        }))
-        .await;
-    }
-
-    async fn send_message(&mut self, message: Value) {
-        let message = serde_json::to_vec(&message).expect("serialize MCP JSON-RPC message");
-        self.stdin
-            .write_all(&message)
-            .await
-            .expect("write MCP JSON-RPC message");
-        self.stdin
-            .write_all(b"\n")
-            .await
-            .expect("terminate MCP JSON-RPC message");
-        self.stdin
-            .flush()
-            .await
-            .expect("flush MCP JSON-RPC message");
-    }
-
-    async fn close(mut self) {
-        self.child
-            .start_kill()
-            .expect("stop production MCP stdio binary");
-        self.child
-            .wait()
-            .await
-            .expect("wait for production MCP binary");
+fn list_call(mode: &str) -> (&'static str, Value) {
+    if mode == "direct" {
+        ("opencode_command", json!({"args":["session", "list"]}))
+    } else {
+        ("opencode_session_list", json!({}))
     }
 }
 
@@ -149,7 +60,7 @@ async fn serve_stdio(mut command: Command) -> Client {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    tokio::time::timeout(MCP_REQUEST_TIMEOUT, mcp_client::stdio(command, ()))
+    tokio::time::timeout(MCP_REQUEST_TIMEOUT, test_support::mcp::spawn_stdio(command))
         .await
         .expect("MCP initialization timeout")
         .expect("start SDK client for production OpenCode server")
@@ -256,15 +167,8 @@ fn assert_tool_error(response: &Value, message: &str) -> String {
 // Flow: launch each mode with a fixture, inspect tools, compare direct and codemode calls, and reject out-of-mode tools.
 #[tokio::test]
 async fn tool_mode_startup_and_result_presentation() {
+    test_support::tool_mode::verify_startup(env!("CARGO_BIN_EXE_opencode-mcp"));
     let harness = Harness::new(true);
-    let help = harness.run_mcp_cli(&["--help"]);
-    let help = String::from_utf8(help.stdout).unwrap();
-    for text in ["--tool-mode", "direct", "codemode"] {
-        assert!(help.contains(text), "{help}");
-    }
-    let invalid = harness.run_mcp_cli(&["--tool-mode", "invalid"]);
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
     let mut baseline = None;
     let mut direct_error = None;
     for (mode, flags) in [
@@ -820,54 +724,24 @@ async fn oversized_session_export_reports_incomplete_without_retry() {
         command
             .args(["--tool-mode", mode])
             .env("FAKE_EXPORT_FILE", &export_file);
-        let mut client = RawStdioClient::start(command).await;
-        let (name, arguments) = if mode == "direct" {
-            (
-                "opencode_command",
-                json!({"args":["session", "export", "oversized-session-id", "--sanitize"]}),
-            )
-        } else {
-            (
-                "opencode_session_export",
-                json!({"id":"oversized-session-id", "sanitize":true}),
-            )
-        };
+        let mut client = start_raw_stdio(command).await;
+        let (name, arguments) = export_call(mode, "oversized-session-id");
         let response = client
-            .request(
-                "tools/call",
-                json!({"name":name,"arguments":arguments}),
-                Duration::from_secs(120),
-            )
+            .call_tool(name, arguments, Duration::from_secs(120))
             .await;
         assert!(is_tool_error(&response), "oversized export succeeded");
         let text = tool_text(&response);
         assert!(
-            text.contains("Output exceeds 16 MiB"),
-            "missing output-limit cause"
-        );
-        assert!(
-            text.contains("output_limit_exceeded"),
-            "missing output status"
-        );
-        assert!(
-            text.contains("incomplete"),
-            "missing incomplete-result cause"
+            text.contains("Output exceeds 16 MiB")
+                && text.contains("output_limit_exceeded")
+                && text.contains("incomplete"),
+            "{text}"
         );
         if mode == "codemode" {
             serde_json::from_str::<cmd_mcp::CmdResult>(&text).unwrap();
         }
-        let (name, arguments) = if mode == "direct" {
-            ("opencode_command", json!({"args":["session", "list"]}))
-        } else {
-            ("opencode_session_list", json!({}))
-        };
-        let subsequent = client
-            .request(
-                "tools/call",
-                json!({"name":name,"arguments":arguments}),
-                MCP_REQUEST_TIMEOUT,
-            )
-            .await;
+        let (name, arguments) = list_call(mode);
+        let subsequent = client.call_tool(name, arguments, MCP_REQUEST_TIMEOUT).await;
         assert!(
             !is_tool_error(&subsequent),
             "connection unusable after capture overflow"
@@ -922,24 +796,10 @@ async fn mcp_frame_limit_returns_incomplete_and_keeps_connection() {
                     .env("FAKE_EXPORT_STDERR_FILE", stderr_file)
                     .env("FAKE_EXPORT_EXIT", "23");
             }
-            let mut client = RawStdioClient::start(command).await;
-            let (name, arguments) = if mode == "direct" {
-                (
-                    "opencode_command",
-                    json!({"args":["session", "export", "frame-session", "--sanitize"]}),
-                )
-            } else {
-                (
-                    "opencode_session_export",
-                    json!({"id":"frame-session", "sanitize":true}),
-                )
-            };
+            let mut client = start_raw_stdio(command).await;
+            let (name, arguments) = export_call(mode, "frame-session");
             let response = client
-                .request(
-                    "tools/call",
-                    json!({"name":name,"arguments":arguments}),
-                    Duration::from_secs(120),
-                )
+                .call_tool(name, arguments, Duration::from_secs(120))
                 .await;
             let text = tool_text(&response);
             let decoded = if mode == "codemode" {
@@ -955,11 +815,14 @@ async fn mcp_frame_limit_returns_incomplete_and_keeps_connection() {
                 assert!(stdout == output, "fitting native export was modified");
             } else {
                 assert!(is_tool_error(&response), "oversized export succeeded");
-                assert!(text.contains("Output exceeds 16 MiB"));
-                assert!(text.contains("output_limit_exceeded"));
-                assert!(text.contains("incomplete"));
-                assert!(text.contains("stdout-tail-🙂"));
-                assert!(!text.contains('\u{fffd}'), "tail split a UTF-8 scalar");
+                assert!(
+                    text.contains("Output exceeds 16 MiB")
+                        && text.contains("output_limit_exceeded")
+                        && text.contains("incomplete")
+                        && text.contains("stdout-tail-🙂")
+                        && !text.contains('\u{fffd}'),
+                    "tail split or missing diagnostics"
+                );
                 if case == "dual-stream" {
                     assert!(text.contains("stderr-tail-🙂"));
                     if let Some(result) = &decoded {
@@ -967,23 +830,12 @@ async fn mcp_frame_limit_returns_incomplete_and_keeps_connection() {
                         assert!(result.stderr[0].ends_with("stderr-tail-🙂"));
                         assert!(result.output[0].ends_with("stdout-tail-🙂"));
                     } else {
-                        assert!(text.contains("exit_code: 23"));
-                        assert!(text.contains("\n\nstderr:\n"));
+                        assert!(text.contains("exit_code: 23") && text.contains("\n\nstderr:\n"));
                     }
                 }
             }
-            let (name, arguments) = if mode == "direct" {
-                ("opencode_command", json!({"args":["session", "list"]}))
-            } else {
-                ("opencode_session_list", json!({}))
-            };
-            let subsequent = client
-                .request(
-                    "tools/call",
-                    json!({"name":name,"arguments":arguments}),
-                    MCP_REQUEST_TIMEOUT,
-                )
-                .await;
+            let (name, arguments) = list_call(mode);
+            let subsequent = client.call_tool(name, arguments, MCP_REQUEST_TIMEOUT).await;
             assert!(
                 !is_tool_error(&subsequent),
                 "connection unusable after export"

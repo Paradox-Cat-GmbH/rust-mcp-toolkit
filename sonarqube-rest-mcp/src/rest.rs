@@ -30,43 +30,18 @@ impl Client {
         ca: Option<&[u8]>,
         timeout: Duration,
     ) -> anyhow::Result<Self> {
-        let origin = Url::parse(site).map_err(|_| anyhow::anyhow!("Invalid --sonarqube-site"))?;
-        let authority = site
-            .strip_prefix("https://")
-            .and_then(|s| s.strip_suffix('/').or(Some(s)))
-            .unwrap_or("");
-        anyhow::ensure!(
-            !authority.is_empty()
-                && !authority.contains(['@', '/', '\\', '?', '#'])
-                && origin.scheme() == "https"
-                && origin.host_str().is_some()
-                && origin.username().is_empty()
-                && origin.password().is_none()
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none(),
-            "--sonarqube-site must be a bare HTTPS origin"
-        );
-        anyhow::ensure!(
-            !token.is_empty()
-                && token.len() <= 8192
-                && token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b)),
-            "Invalid SONARQUBE_API_TOKEN"
-        );
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .retry(reqwest::retry::never())
-            .pool_max_idle_per_host(0)
-            .timeout(timeout)
-            .connect_timeout(timeout);
-        if let Some(bytes) = ca {
-            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(bytes)?);
-        }
+        let origin = cmd_mcp::parse_bare_https_origin(
+            site,
+            "--sonarqube-site",
+            true,
+            "--sonarqube-site must be a bare HTTPS origin",
+        )?;
+        cmd_mcp::validate_api_token(&token, "SONARQUBE_API_TOKEN")?;
+        // Read-only GET client: keep redirects, proxies, and retries disabled, while
+        // permitting connection reuse across the metadata/preflight/target sequence.
+        let http = cmd_mcp::build_fixed_origin_client(None, ca, "SonarQube", timeout, true, false)?;
         Ok(Self {
-            http: builder.build()?,
+            http,
             origin,
             token,
             timeout,
@@ -171,7 +146,7 @@ impl Client {
                 }
                 Err(_) => return Err("SonarQube returned malformed JSON".into()),
             };
-            redact(&mut value, &self.token)?;
+            cmd_mcp::redact_json_secrets(&mut value, &[&self.token], "SonarQube")?;
             Ok(value)
         })
         .await
@@ -196,18 +171,10 @@ impl Client {
         if response.content_length().is_some_and(|n| n > LIMIT as u64) {
             return Err("SonarQube response exceeds size limit".into());
         }
-        let textual = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';').next().is_some_and(|v| {
-                    let media_type = v.trim().to_ascii_lowercase();
-                    media_type.starts_with("text/")
-                        || media_type == "application/xml"
-                        || media_type.ends_with("+xml")
-                })
-            });
+        let media_type = cmd_mcp::response_media_type(&response);
+        let textual = media_type.starts_with("text/")
+            || media_type == "application/xml"
+            || media_type.ends_with("+xml");
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -221,27 +188,4 @@ impl Client {
         }
         Ok((bytes, textual))
     }
-}
-
-fn redact(value: &mut Value, token: &str) -> Result<(), String> {
-    match value {
-        Value::String(s) => *s = s.replace(token, "[REDACTED]"),
-        Value::Array(values) => {
-            for v in values {
-                redact(v, token)?;
-            }
-        }
-        Value::Object(map) => {
-            for (key, mut v) in std::mem::take(map) {
-                redact(&mut v, token)?;
-                if map.insert(key.replace(token, "[REDACTED]"), v).is_some() {
-                    return Err(
-                        "Response withheld: credential redaction collides object keys".into(),
-                    );
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }

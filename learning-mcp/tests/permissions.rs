@@ -1,14 +1,8 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
 
-#[expect(
-    dead_code,
-    reason = "the shared fixture module has helpers unused by this focused boundary test"
-)]
-mod common;
-use common::{Client, checkout, seed, subject, write};
-use rmcp::service::ServiceError;
-use serde_json::{Value, json, to_value};
+use crate::common::{Client, checkout, seed, subject, write};
+use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use tempfile::TempDir;
 use tokio::process::Command as TokioCommand;
@@ -66,35 +60,7 @@ fn add_authored_wrapper(path: &Path, marker: &str) {
 }
 
 fn repair(client: &mut Client) -> Value {
-    let result = match client.send_request(
-        "tools/call",
-        json!({"name":"learning_command","arguments":{"args":["validate","--repair","--as-of","2026-01-10"]}}),
-    ) {
-        Ok(result) => to_value(result).unwrap(),
-        Err(ServiceError::McpError(error)) => panic!("MCP request rejected: {error}"),
-        Err(error) => panic!("MCP transport failed: {error}"),
-    };
-    assert_ne!(result["isError"], true);
-    decode(&result)
-}
-
-fn decode(result: &Value) -> Value {
-    assert_eq!(result["content"].as_array().unwrap().len(), 1);
-    let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(text.len() <= cmd_mcp::OUTPUT_LIMIT);
-    let (metadata, streams) = text
-        .split_once("\n\nstdout:\n")
-        .map_or(("", text), |(metadata, streams)| (metadata, streams));
-    let stdout = streams
-        .split_once("\n\nstderr:\n")
-        .map_or(streams, |(stdout, _)| stdout);
-    if metadata.lines().any(|line| line.starts_with("status:")) {
-        assert!(
-            metadata.lines().any(|line| line == "status: 0"),
-            "{metadata}"
-        );
-    }
-    serde_yaml_ng::from_str(stdout).unwrap()
+    client.call("validate", json!({"repair": true, "as_of": "2026-01-10"}))
 }
 
 // Requirement: (LEARN-005) | specs/learning/spec.md#requirement-learn-005-repository-confinement

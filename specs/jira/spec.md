@@ -72,37 +72,37 @@ unless explicitly false; omission SHALL preserve the endpoint's read defaults.
 - **WHEN** a caller requests an issue with structured query values
 - **THEN** one Bearer-authenticated TLS GET reaches the configured origin with query values encoded as data
 - **Implementation:** [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs), [`Server::get`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-001-b) URL and schema escapes fail closed
 - **WHEN** callers provide URLs, wrong API prefixes, path escapes, inline queries, credentials/headers/methods, mixed operation modes or enabled/ambiguous updateHistory/flush options
 - **THEN** validation fails before contacting Jira
 - **Implementation:** [`GetRequest`](../../jira-rest-mcp/src/lib.rs), [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-001-c) Redirects TLS and secrets are contained
 - **WHEN** responses redirect to another controlled origin, use untrusted TLS, fail with a body containing credentials, echo raw/JSON-escaped tokens, or contain token-bearing object keys that collide after redaction
 - **THEN** foreign targets are not contacted, untrusted TLS fails, public results do not expose known token values, and colliding-key responses fail without partial data or sensitive diagnostics
 - **Implementation:** [`Jira`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`get_isolation_and_authentication`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-001-d) Response bounds and pagination guidance
 - **WHEN** responses exceed safety limits, are binary/malformed, or stall
 - **THEN** overflow returns an explicit incomplete error with a redacted tail, invalid/stalled calls fail explicitly, and valid large payloads are returned completely
 - **Implementation:** [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs), [`Server::get`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/e2e.rs), [`complete_response_output`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/integration/e2e.rs), [`complete_response_output`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-001-e) Strict read-only execution policy
 - **WHEN** callers attempt write methods, bodies/commands/override headers, unknown or write-only routes, undocumented query parameters, ZIP creation or the ambiguous screens GET
 - **THEN** no HTTP request is emitted, while supported issue/search/priority reads and explicitly false history/cache options emit GET only
 - **Implementation:** [`authorize_get`](../../jira-rest-mcp/src/policy.rs), [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`strict_read_only_policy`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`strict_read_only_policy`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-001-f) Sanitized validation diagnostics
 - **WHEN** Jira rejects a request with structured validation errors or unavailable/malformed/oversized error details
 - **THEN** complete sanitized diagnostics preserve useful function/syntax/parameter explanations while suppressing known credentials, URLs, unrelated response data and echoed query literals, with explicit unknown-cause fallbacks
 - **Implementation:** [`Jira::validation_error`](../../jira-rest-mcp/src/rest/mod.rs), [`Server::respond_error`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`sanitized_validation_diagnostics`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`sanitized_validation_diagnostics`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-002 Confined downloads
 
@@ -130,31 +130,31 @@ platforms SHALL fail closed rather than falling back to unsafe filesystem writes
 - **WHEN** attachment mode resolves metadata and downloads bytes, including after root pathname replacement
 - **THEN** successful downloads have exact bytes and private permissions under the original pinned root, while replaced root pathnames fail with cleanup and never redirect writes
 - **Implementation:** [`download`](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-002-b) Destination and content URL escapes are rejected
 - **WHEN** callers supply unsafe IDs/names or existing/symlink destinations, or metadata supplies foreign/non-attachment/encoded/query URLs or redirects
 - **THEN** the operation fails without overwriting outside data or sending credentials to the foreign controlled server
 - **Implementation:** [`download`](../../jira-rest-mcp/src/download.rs), [`Jira::attachment`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-002-c) Partial downloads are cleaned up
 - **WHEN** an unknown-length download overflows, truncates or exceeds the deadline
 - **THEN** failure leaves no partial destination file
 - **Implementation:** [`Pending`](../../jira-rest-mcp/src/download.rs), [`Server::get`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`attachment_mode_safety`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-002-d) Startup cwd default and explicit override
 - **WHEN** Jira-configured servers launch in a temporary directory or genuine linked worktree whose `.git` entry is a file, with omitted or explicit download roots, and download attachments including HTML
 - **THEN** omitted roots save beneath only the canonical server startup cwd, explicit roots override it, results report the saved absolute path and verified byte count, collisions fail without overwrite, and replacing the pinned startup path does not redirect writes
 - **Implementation:** [`main`](../../jira-rest-mcp/src/main.rs), [`open_root`](../../jira-rest-mcp/src/download.rs), [`download`](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [`default_download_root_and_override`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`default_download_root_and_override`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-002-e) Destination replacement during streaming
 - **WHEN** another filesystem actor replaces a created download basename with a different file or symlink while a response completes, truncates or times out
 - **THEN** no misleading success path is returned and ownership-aware cleanup leaves known replacement data untouched
 - **Implementation:** [`Pending::destination_matches`](../../jira-rest-mcp/src/download.rs), [`Pending::drop`](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [`destination_replacement_during_streaming`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`destination_replacement_during_streaming`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-003 Progressive catalog
 
@@ -202,19 +202,19 @@ projections or change caller defaults.
 - **WHEN** a catalog-only client discovers tools and requests an overview with a configured OpenAPI source
 - **THEN** one lean command adapter and a complete scoped catalog overview are available without Jira credentials or Jira requests, with minimal fields/expand/pagination guidance visible before GET
 - **Implementation:** [`respond`](../../jira-rest-mcp/src/catalog.rs), [`main`](../../jira-rest-mcp/src/main.rs)
-- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-003-b) Search and exact endpoint details
 - **WHEN** a client searches summaries, follows pagination, requests an exact endpoint template, or discovers and calls codemode tools from the pinned source snapshot
 - **THEN** it receives documented GET templates with bounded matching pages, denylist callability/block status, source parameters/descriptions/flags, safe examples and explicit warnings; unknown/no-GET templates and invalid modes/limits fail explicitly. Codemode exposes callable endpoint tools and gated special tools, rejects removed generic tools as unknown and applies the same safety policy
 - **Implementation:** [`respond`](../../jira-rest-mcp/src/catalog.rs), [`Wrapper`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/integration/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-003-c) Endpoint specific query and inspection guidance
 - **WHEN** clients request exact issue, search, custom-field, comment, serverInfo, JQL autocomplete/suggestion or user-search catalog paths
 - **THEN** authored guidance separates configured document-version metadata from live serverInfo discovery and explains minimal field selection and differing defaults, progressive retrieval, counts/completeness, the distinct JQL/REST parameter and sorting syntax, function-discovery uncertainty, latest-comment chronology workflow, GET-only limitations and sanitized diagnostics without Jira traffic; supported projection examples reach HTTP unchanged when executed
 - **Implementation:** [`respond`](../../jira-rest-mcp/src/catalog.rs), [`guidance.json`](../../jira-rest-mcp/catalog/guidance.json)
-- **Tests:** [`query_guidance_and_encoding`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`query_guidance_and_encoding`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-004 Startup and transport
 
@@ -238,13 +238,13 @@ write permission and root; loopback is not authentication.
 - **WHEN** startup receives public IPv4/IPv6 binds, unsafe Jira origins, missing/invalid tokens, invalid roots, a root without site, or --write without its required site/token
 - **THEN** startup fails without revealing the token
 - **Implementation:** [`main`](../../jira-rest-mcp/src/main.rs), [`Jira::new`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`startup_rejections`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`startup_rejections`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-004-b) HTTP clients use the two tool surface
 - **WHEN** two clients connect to loopback `/mcp`
 - **THEN** both can use the single command adapter through independent sessions with complete CLI responses and no inspection tools
 - **Implementation:** [`main`](../../jira-rest-mcp/src/main.rs)
-- **Tests:** [`http_complete_results`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`http_complete_results`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-005 Complete response output
 
@@ -265,19 +265,19 @@ overflow returns an explicit incomplete error with a redacted tail.
 - **WHEN** a requested page contains many rows or long Unicode/whitespace-heavy values
 - **THEN** its complete redacted data is returned from one remote request without inspection tools
 - **Implementation:** [`Server`](../../jira-rest-mcp/src/lib.rs), [`serialize_cli_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-005-b) Overflow returns a redacted tail
 - **WHEN** a successful remote body exceeds 16 MiB and then reaches EOF, disconnects or stalls until its deadline
 - **THEN** the result explicitly reports incompleteness and the actual failure cause, and includes the redacted tail within the serialized ceiling without another remote request
 - **Implementation:** [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs), [`serialize_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/e2e.rs) (the >16 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
+- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/integration/e2e.rs) (the >16 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
 
 #### Scenario: (JIRA-005-c) Direct readable structured text
 - **WHEN** a client invokes GET, catalog or attachment download successfully
 - **THEN** the complete result uses readable YAML fields and lists rather than JSON or a JSON string inside `output`, preserving string content and redaction
 - **Implementation:** [`Server`](../../jira-rest-mcp/src/lib.rs), [`serialize_cli_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/e2e.rs), [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs), [`attachment_mode_safety`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/integration/e2e.rs), [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/integration/e2e.rs), [`attachment_mode_safety`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-006 CLI frontends
 
@@ -287,13 +287,13 @@ The package SHALL ship `jira-cli` beside `jira-rest-mcp`, exposing offline top-l
 - **WHEN** clients use native top-level/command help without a source URL, then use a configured catalog or the MCP command adapter
 - **THEN** help works offline, normal catalog execution uses the required document source, native/MCP payloads agree, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
 - **Implementation:** [`Config`](../../jira-rest-mcp/src/lib.rs), [`CliWrapper`](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/cli.rs)
+- **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/integration/cli.rs)
 
 #### Scenario: (JIRA-006-b) Cancel writer CLI safely
 - **WHEN** clients cancel actual MCP requests after a native download creates a partial destination, including when its basename is replaced
 - **THEN** the connection closes promptly, owned partials are removed, known replacements remain untouched, and subsequent downloads succeed
 - **Implementation:** [`cancellable_cli`](../../cmd-mcp/src/cli_cancel.rs), [`Pending`](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [`cancel_active_cli_download_safely`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`cancel_active_cli_download_safely`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-007 Startup-gated self-assignment
 
@@ -337,43 +337,43 @@ and report an uncertain outcome.
 - **WHEN** a caller requests assignment without startup `--write`, startup supplies `--write` without site credentials, or an MCP request attempts `--write`/equals-form overrides
 - **THEN** the request/startup fails without Jira traffic unless the server was started with the required site, token and pinned write permission
 - **Implementation:** [`Config`](../../jira-rest-mcp/src/lib.rs), [`CliWrapper`](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [`self_assignment_write_gate_and_pinned_flag`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_write_gate_and_pinned_flag`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-b) Issue identifiers are validated before network
 - **WHEN** `assign-self` receives a URL, path/query/fragment escape, control, dot segment, zero/negative ID, malformed key or oversized identifier
 - **THEN** it returns an error before either the identity GET or assignment PUT
 - **Implementation:** [`validate_issue`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`self_assignment_rejects_unsafe_issue_inputs`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_rejects_unsafe_issue_inputs`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-c) Current-user profile must provide an active username
 - **WHEN** `/myself` is missing, inactive, deleted, malformed, oversized, uses a sentinel or has no usable `name`
 - **THEN** assignment stops after the bounded scoped identity GET without profile disclosure or fallback to `key`/`accountId`
 - **Implementation:** [`Jira::current_username`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`self_assignment_requires_active_exact_identity`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_requires_active_exact_identity`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-d) Assignment uses the exact self identity
 - **WHEN** a valid key or positive numeric ID is assigned and Jira returns HTTP 204
 - **THEN** the wire is exactly GET `/myself` then PUT `/issue/{ISSUE}/assignee` with the exact profile `name`, and output reports acceptance without a final issue read or profile disclosure
 - **Implementation:** [`Jira::assign_self`](../../jira-rest-mcp/src/rest/mod.rs), [`Server::assign_self`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`self_assignment_uses_fixed_wire_contract`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_uses_fixed_wire_contract`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-e) Assignment errors are bounded and redacted
 - **WHEN** Jira returns HTTP 400, 401, 404, a redirect, a server error or a non-204 success response
 - **THEN** only sanitized diagnostics are returned, known issue/username/token values and unrelated body fields are suppressed, redirect targets are not contacted, and server/non-204 success responses report uncertainty
 - **Implementation:** [`Jira::validation_error`](../../jira-rest-mcp/src/rest/mod.rs), [`Jira::put_assignee`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`self_assignment_sanitizes_remote_failures`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_sanitizes_remote_failures`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-f) Write deadlines distinguish prewrite and uncertain outcomes
 - **WHEN** the current-user lookup stalls or the assignment PUT stalls after starting
 - **THEN** the first case states no PUT was attempted, while the second states the outcome is uncertain and may have succeeded, with no retry
 - **Implementation:** [`Server::assign_self`](../../jira-rest-mcp/src/lib.rs), [`Jira::put_assignee`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`self_assignment_deadlines_are_stage_aware`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_deadlines_are_stage_aware`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-007-g) Cancellation and transport interruption preserve assignment uncertainty
 - **WHEN** a caller cancels while the current-user lookup is pending, cancels after Jira receives the assignment PUT, or the PUT transport is interrupted after Jira receives it
 - **THEN** prewrite cancellation reports no PUT, while postwrite cancellation or interruption closes the active request without replay and captured CLI diagnostics warn that the assignment may have succeeded and the issue must be inspected before retrying
 - **Implementation:** [`Server::assign_self`](../../jira-rest-mcp/src/lib.rs), [`Jira::put_assignee`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`self_assignment_mcp_cancellation_closes_submitted_put`](../../jira-rest-mcp/tests/e2e.rs), [`self_assignment_cli_cancellation_reports_stage`](../../jira-rest-mcp/tests/e2e.rs), [`self_assignment_transport_interruption_is_not_replayed`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`self_assignment_mcp_cancellation_closes_submitted_put`](../../jira-rest-mcp/tests/integration/e2e.rs), [`self_assignment_cli_cancellation_reports_stage`](../../jira-rest-mcp/tests/integration/e2e.rs), [`self_assignment_transport_interruption_is_not_replayed`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: JIRA-008 JQL watches and MCP Events
 
@@ -485,43 +485,43 @@ guarantee. Jira issue content is untrusted data.
 - **WHEN** a caller lists tools, supplies an unknown action, missing or extra watch field, creates without startup Jira configuration, creates a valid quoted-JQL watch, or its initial search response has colliding redacted keys
 - **THEN** discovery returns the compatible flat schema with action guidance and bounds; malformed controls and unconfigured creation fail without a Jira search, a valid watch uses the startup-authenticated fixed origin and summary projection and returns a token-redacted summary, and a collision aborts creation without partial matches or sensitive diagnostics
 - **Implementation:** [`WatchAction`](../../jira-rest-mcp/src/jql_watch/api.rs), [`Jira::jql_search_page`](../../jira-rest-mcp/src/rest/jql.rs), [`Wrapper`](../../jira-rest-mcp/src/lib.rs)
-- **Tests:** [`request_validation_and_fixed_targeting`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`request_validation_and_fixed_targeting`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-b) Initial paginated snapshot and independent watches
 - **WHEN** callers create identical watches over a 105-issue result spanning pages at `startAt=0` and `startAt=100`
 - **THEN** each successful create returns a fresh UUID and the exact complete 105-record `id`/`key`/`summary` match set as an independent no-event baseline
 - **Implementation:** [`scan`](../../jira-rest-mcp/src/jql_watch/scan.rs), [`JqlWatchRegistry::create`](../../jira-rest-mcp/src/jql_watch/registry.rs)
-- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-c) New matches and lifetime deduplication
 - **WHEN** an issue ID first enters one or more watch results, is edited, leaves the result and later re-enters
 - **THEN** one correlated event is emitted for the new ID in each matching watch, while edits, removals and re-entry do not emit another event for that watch
 - **Implementation:** [`WatchEntry`](../../jira-rest-mcp/src/jql_watch/entry.rs), [`poll_watch`](../../jira-rest-mcp/src/jql_watch/poll.rs)
-- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-d) Failed scans retry without losing matches
 - **WHEN** a later poll page is malformed or redaction would collide response object keys after an earlier page contains a new issue
 - **THEN** the failed scan exposes only a generic private error without committing partial matches or sensitive response content, and a later complete retry publishes the missed issue
 - **Implementation:** [`scan`](../../jira-rest-mcp/src/jql_watch/scan.rs), [`WatchEntry::record_scan`](../../jira-rest-mcp/src/jql_watch/entry.rs)
-- **Tests:** [`failed_poll_retries_without_partial_commit`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`failed_poll_retries_without_partial_commit`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs), [`redaction_collisions_fail_scans_and_retry_without_partial_commit`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-e) Events catalog and correlated delivery
 - **WHEN** an opted-in client discovers the server, lists `jira.issue.matched` and streams after a watch gains a new issue
 - **THEN** discovery advertises the Events extension, the single push descriptor requires UUID `watch_id`, and its payload schema requires `watch_id`, nested `issue` fields `id`/`key`/`summary`, and `matched_at`; new-match notifications carry the complete nested issue payload and subscription correlation
 - **Implementation:** [`event_catalog`](../../jira-rest-mcp/src/jql_watch/events.rs), [`stream`](../../watch-support/src/stream.rs)
-- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`paginated_baselines_new_matches_and_lifetime_deduplication`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-f) Stream disconnect and process-owned lifecycle
 - **WHEN** a client cancels an stdio Events request, sends a separate HTTP `notifications/cancelled` or deletes its initialized session while an Events POST/SSE response remains open, disconnects that response, reconnects from another session, or the daemon shuts down with a stream active
 - **THEN** stdio cancellation releases only its Events lease and leaves the process-owned watch active; separate HTTP cancellation and session deletion leave the originating stream active; disconnecting that response releases only its lease; the watch remains visible and polling while disconnected, queued events can be delivered after reacquisition through the originating `events/stream` POST/SSE response, and shutdown stops further polls
 - **Implementation:** [`JqlWatchRegistry`](../../jira-rest-mcp/src/jql_watch/registry.rs), [`shutdown_on_exit`](../../jira-rest-mcp/src/transport.rs)
-- **Tests:** [`http_sessions_preserve_watches_and_shutdown_cleanly`](../../jira-rest-mcp/tests/e2e_jql_watch.rs), [`replacement_cancellation_and_fresh_baselines`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`http_sessions_preserve_watches_and_shutdown_cleanly`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs), [`replacement_cancellation_and_fresh_baselines`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-g) Replacement cancellation and fresh baselines
 - **WHEN** a caller attempts a failed or successful replacement, cancels a watch, or creates a new generation
 - **THEN** failure leaves the old watch active, success returns a fresh ID and baseline while terminating the old stream, cancellation clears the selected watch state without affecting a sibling, and a recreated watch treats its current matches as baseline
 - **Implementation:** [`JqlWatchRegistry::replace`](../../jira-rest-mcp/src/jql_watch/registry.rs), [`WatchEntry`](../../jira-rest-mcp/src/jql_watch/entry.rs)
-- **Tests:** [`replacement_cancellation_and_fresh_baselines`](../../jira-rest-mcp/tests/e2e_jql_watch.rs)
+- **Tests:** [`replacement_cancellation_and_fresh_baselines`](../../jira-rest-mcp/tests/integration/e2e_jql_watch.rs)
 
 #### Scenario: (JIRA-008-h) Lifetime seen-ID exhaustion preserves deduplication
 - **WHEN** a watch starts with 16,384 seen issue IDs and later complete scans encounter unseen IDs alongside previously seen IDs
@@ -585,34 +585,34 @@ or a supported-API promise. Administrators must choose a trustworthy source.
 - **WHEN** a native CLI or daemon requests top-level/command help without a source URL, or a native CLI requests catalog without `--openapi-url`
 - **THEN** help succeeds without fetching a document, while catalog fails clearly with the required-source diagnostic and no network request
 - **Implementation:** [`Config`](../../jira-rest-mcp/src/lib.rs), [`run_native`](../../jira-rest-mcp/src/startup.rs)
-- **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/cli.rs)
+- **Tests:** [`cli_first_contract`](../../jira-rest-mcp/tests/integration/cli.rs)
 
 #### Scenario: (JIRA-009-b) MCP pins one startup document snapshot
 - **WHEN** an MCP daemon starts with a query-marked source URL, serves catalog/check-config/GET/JQL actions, the remote document changes, and a new daemon starts
 - **THEN** each startup makes one unauthenticated fetch, catalog/check-config do not refetch the URL, the running daemon retains its original catalog metadata until restart, the restarted daemon exposes the changed document, and exact and equals-form source/snapshot overrides fail before child execution
 - **Implementation:** [`run_daemon`](../../jira-rest-mcp/src/startup.rs), [`CliWrapper::with_startup_file`](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [`runtime_openapi_snapshot_lifecycle`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`runtime_openapi_snapshot_lifecycle`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-009-c) OpenAPI source validation and bounds
 - **WHEN** the configured URL contains credentials/fragments or returns redirects, status failures, a stalled/truncated/oversized body, malformed/deep JSON, missing fields, unsupported versions, invalid/remote/recursive references or amplified parameters
 - **THEN** unsafe URLs are rejected before contact, redirects and untrusted TLS are not bypassed, each source is requested at most once without Authorization/proxy use, invalid documents fail with bounded categorical diagnostics, and URL/query/body markers are never exposed
 - **Implementation:** [`download`](../../jira-rest-mcp/src/openapi.rs), [`Catalog::from_bytes`](../../jira-rest-mcp/src/catalog.rs)
-- **Tests:** [`openapi_source_security_and_validation`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`openapi_source_security_and_validation`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-009-d) Hostile document cannot broaden policy
 - **WHEN** the source adds unknown or writer routes, extra query names, alternate servers, methods or permissive side-effect defaults
 - **THEN** documented GETs and query names may be called at the fixed origin, while denylisted actions, write-only shadows, unsafe paths and enabled side-effect options fail before Jira traffic, and assignment remains disabled without startup `--write`
 - **Implementation:** [`Catalog::from_bytes`](../../jira-rest-mcp/src/catalog.rs), [`authorize_get`](../../jira-rest-mcp/src/policy.rs), [`Jira::value`](../../jira-rest-mcp/src/rest/mod.rs)
-- **Tests:** [`hostile_openapi_metadata_cannot_broaden_policy`](../../jira-rest-mcp/tests/e2e.rs), [`dynamic_openapi_routes_and_tools`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`hostile_openapi_metadata_cannot_broaden_policy`](../../jira-rest-mcp/tests/integration/e2e.rs), [`dynamic_openapi_routes_and_tools`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-009-e) Schema-free native commands skip OpenAPI
 - **WHEN** native help, GET, download, self-assignment or `check-config` runs without a source or receives an invalid source
 - **THEN** help, download and assignment do not fetch, open or parse OpenAPI; source-free `check-config` remains configuration-only; GET and catalog require a source and reject invalid documents, and GET succeeds with a valid source
 - **Implementation:** [`run_native`](../../jira-rest-mcp/src/startup.rs), [`load_for_cli`](../../jira-rest-mcp/src/openapi.rs)
-- **Tests:** [`schema_free_native_commands_skip_openapi`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`schema_free_native_commands_skip_openapi`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (JIRA-009-f) Optional daemon source and conditional snapshot forwarding
 - **WHEN** a daemon starts without a source or with a valid source and clients request GET, attachment download, self-assignment, JQL, catalog/check-config, help or invalid CLI arguments
 - **THEN** no-source startup serves assignment/JQL features and configuration-only checks while GET and catalog report the required source; configured startup fetches once and forwards the private snapshot to GET/catalog/check-config children, never to download/assignment/help/invalid children
 - **Implementation:** [`run_daemon`](../../jira-rest-mcp/src/startup.rs), [`CliWrapper::without_startup_option`](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [`optional_daemon_source_and_conditional_snapshot_forwarding`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`optional_daemon_source_and_conditional_snapshot_forwarding`](../../jira-rest-mcp/tests/integration/e2e.rs)

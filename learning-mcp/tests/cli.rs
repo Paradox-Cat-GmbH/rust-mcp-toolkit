@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "consolidated end-to-end scenarios are long by design"
-)]
-
-#[path = "../../cmd-mcp/tests/support/cli_contract.rs"]
-mod contract;
+use test_support::cli_contract as contract;
 
 // Requirement: (LEARN-010) | specs/learning/spec.md#requirement-learn-010-cli-frontends
 // Learning exposes native commands and a thin CLI-backed MCP adapter.

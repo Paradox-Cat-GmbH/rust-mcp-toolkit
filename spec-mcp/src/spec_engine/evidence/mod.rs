@@ -40,6 +40,6 @@ struct ScanLine<'a> {
     lines: &'a [&'a str],
     index: usize,
     raw: &'a str,
-    code: String,
+    code: std::borrow::Cow<'a, str>,
     was_code: bool,
 }

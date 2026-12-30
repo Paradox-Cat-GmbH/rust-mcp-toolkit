@@ -101,21 +101,20 @@ pub(crate) fn bounds(source: &str, marker: &str) -> Option<(usize, usize)> {
     Some((a, b))
 }
 pub(crate) fn validate(data: &Dataset) -> Vec<Issue> {
+    let subject_paths: std::collections::HashMap<&str, &str> = data
+        .records
+        .iter()
+        .filter_map(|record| match &record.record {
+            Record::Subject(subject) => Some((subject.id.as_str(), record.path.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut issues = Vec::new();
     for record in &data.records {
-        let subject = match &record.record {
-            Record::Subject(_) => record,
-            child => {
-                let id = match child {
-                    Record::Topic(t) => &t.subject,
-                    Record::Session(s) | Record::Assessment(s) => &s.subject,
-                    Record::Subject(_) => unreachable!(),
-                };
-                data.records
-                    .iter()
-                    .find(|r| matches!(&r.record, Record::Subject(s) if &s.id == id))
-                    .unwrap()
-            }
+        let subject_path = match &record.record {
+            Record::Subject(_) => record.path.as_str(),
+            Record::Topic(t) => subject_paths[t.subject.as_str()],
+            Record::Session(s) | Record::Assessment(s) => subject_paths[s.subject.as_str()],
         };
         let source = std::str::from_utf8(&data.sources[&record.path]).unwrap();
         // Parse already validated frontmatter boundaries before inspecting the body.
@@ -131,7 +130,7 @@ pub(crate) fn validate(data: &Dataset) -> Vec<Issue> {
             }
         }
         let body = &source[offset..];
-        let expected = authored_links(&record.path, &subject.path);
+        let expected = authored_links(&record.path, subject_path);
         let fix = format!(
             "Within approved authored scope, add one standalone NAVIGATION marker pair after frontmatter containing exactly: {expected}. Generated repair never changes authored navigation."
         );

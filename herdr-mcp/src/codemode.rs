@@ -5,6 +5,14 @@ fn build_tool(value: Value) -> Tool {
     serde_json::from_value(value).expect("static Herdr codemode tool schema is valid")
 }
 
+fn context_workspace() -> Value {
+    json!({"type": "string", "description": "Explicit workspace ID (mutually exclusive with cwd)."})
+}
+
+fn context_cwd() -> Value {
+    json!({"type": "string", "description": "Absolute host path (mutually exclusive with workspace)."})
+}
+
 fn read_only_tools() -> Vec<Tool> {
     vec![
         build_tool(json!({
@@ -22,14 +30,8 @@ fn read_only_tools() -> Vec<Tool> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {
-                        "type": "string",
-                        "description": "Explicit workspace ID (mutually exclusive with cwd)."
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "Absolute host path (mutually exclusive with workspace)."
-                    }
+                    "workspace": context_workspace(),
+                    "cwd": context_cwd()
                 },
                 "additionalProperties": false
             }
@@ -60,8 +62,8 @@ fn worktree_write_tools() -> [Tool; 3] {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": { "type": "string", "description": "Explicit workspace ID (mutually exclusive with cwd)." },
-                    "cwd": { "type": "string", "description": "Absolute host path (mutually exclusive with workspace)." },
+                    "workspace": context_workspace(),
+                    "cwd": context_cwd(),
                     "branch": { "type": "string", "description": "Branch name (required when path is omitted)." },
                     "base": { "type": "string", "description": "Optional base Git ref." },
                     "path": { "type": "string", "description": "Optional absolute host path override." },
@@ -77,8 +79,8 @@ fn worktree_write_tools() -> [Tool; 3] {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": { "type": "string", "description": "Explicit workspace ID (mutually exclusive with cwd)." },
-                    "cwd": { "type": "string", "description": "Absolute host path (mutually exclusive with workspace)." },
+                    "workspace": context_workspace(),
+                    "cwd": context_cwd(),
                     "path": { "type": "string", "description": "Absolute worktree path (mutually exclusive with branch)." },
                     "branch": { "type": "string", "description": "Worktree branch name (mutually exclusive with path)." },
                     "label": { "type": "string", "description": "Optional workspace label." },

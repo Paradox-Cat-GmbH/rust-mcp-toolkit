@@ -1,10 +1,4 @@
-#![expect(
-    clippy::too_many_lines,
-    reason = "consolidated end-to-end scenarios are long by design"
-)]
-
-#[path = "../../cmd-mcp/tests/support/cli_contract.rs"]
-mod contract;
+use test_support::cli_contract as contract;
 
 // Requirement: (SPEC-010) | specs/spec-mcp/spec.md#requirement-spec-010-cli-frontends
 // Spec exposes native commands and a thin CLI-backed MCP adapter.

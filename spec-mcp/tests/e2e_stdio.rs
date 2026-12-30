@@ -4,55 +4,17 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
-#[path = "../../cmd-mcp/tests/support/git_fixture.rs"]
-mod git_fixture;
-#[path = "../../cmd-mcp/tests/support/cli_response.rs"]
-mod structured_response;
+use crate::stdio::{
+    Client, MARKER, TestResult, call, issues_only, snapshot, spawn, structured_response,
+    write_fixture,
+};
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
+use test_support::git as git_fixture;
 
-#[path = "support/stdio.rs"]
-mod stdio;
-use stdio::{Client, TestResult, call, spawn};
-const MARKER: &str = "This repository uses the `spec-mcp` specification workflow. For repository-changing work, use `spec-mcp` to discover and follow the applicable specification workflow.";
 const SETUP_INSTRUCTION: &str = "The marker activates the spec-mcp workflow for repository-changing work. Use spec-cli directly or spec_command with literal args; begin with --help. Use spec-auth for authority and authoring, list commands for inventory, task-auth only when authoring optional persistent roadmap state, next-task for autonomous selection, reconcile only when explicitly requested by the user for the on-demand audit procedure and validate as the structural gate. Each guide command returns a complete authority. Setup installs no skills and writes no specification or roadmap sources.";
-const CAPABILITY_SUMMARY_KEYS: &[&str] = &[
-    "code",
-    "path",
-    "title",
-    "purpose",
-    "requirement_count",
-    "scenario_count",
-    "covered_count",
-    "uncovered_count",
-    "coverage",
-];
-const TOTALS_KEYS: &[&str] = &[
-    "requirement_count",
-    "scenario_count",
-    "covered_count",
-    "uncovered_count",
-    "coverage",
-];
-const REQUIREMENT_SUMMARY_KEYS: &[&str] = &[
-    "id",
-    "title",
-    "scenario_count",
-    "covered_count",
-    "uncovered_count",
-    "coverage",
-];
-const SCENARIO_KEYS: &[&str] = &[
-    "code",
-    "name",
-    "anchor",
-    "state",
-    "direct_tests",
-    "implementation_roadmap",
-];
-const TEST_REFERENCE_KEYS: &[&str] = &["path", "symbol"];
 
 // Requirement: (CMD-014) | specs/cmd/spec.md#requirement-cmd-014-readable-structured-responses
 // Specification authority and discovery return readable structured text.
@@ -164,15 +126,7 @@ const ROADMAP: &str = r#"# Roadmap
 "#;
 
 fn fixture(root: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(root.join("specs/demo"))?;
-    fs::create_dir_all(root.join("demo/tests"))?;
-    fs::write(root.join("AGENTS.md"), format!("{MARKER}\n"))?;
-    fs::write(root.join("specs/demo/spec.md"), SPEC)?;
-    fs::write(root.join("demo/tests/evidence.rs"), EVIDENCE)?;
-    fs::write(
-        root.join("specs/README.md"),
-        "# stale overview\n\n## Custom notes\n\nPreserve this.\n",
-    )
+    write_fixture(root, SPEC, Some(EVIDENCE))
 }
 async fn authority(client: &Client, command: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let guide = call(client, command, json!({})).await?;
@@ -183,31 +137,6 @@ async fn authority(client: &Client, command: &str) -> Result<Value, Box<dyn std:
     Ok(guide)
 }
 
-fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
-    fn walk(root: &Path, dir: &Path, result: &mut Vec<(String, Vec<u8>)>) {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(root, &path, result);
-            } else {
-                result.push((
-                    path.strip_prefix(root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                    fs::read(path).unwrap(),
-                ));
-            }
-        }
-    }
-    let mut result = vec![];
-    walk(root, root, &mut result);
-    result
-}
 fn failure(result: &Value) {
     assert_eq!(result["valid"], false, "{result}");
     assert_eq!(result["repaired"], false);
@@ -218,13 +147,6 @@ fn failure(result: &Value) {
     assert!(!first["fix"].as_str().unwrap().is_empty());
     assert_eq!(result["failure"]["fix"], first["replacement"]);
     assert!(result.get("repository").is_none());
-}
-fn issues_only(result: &Value) {
-    assert!(
-        result["issues"].as_array().is_some_and(|v| !v.is_empty()),
-        "{result}"
-    );
-    assert_eq!(result.as_object().unwrap().len(), 1, "{result}");
 }
 
 fn assert_keys(value: &Value, expected: &[&str]) {
@@ -429,7 +351,7 @@ async fn workflow_authorities_and_inventory() -> TestResult {
     ] {
         assert!(text.contains(phrase), "{phrase}");
     }
-    assert!(snapshot(temp.path()).is_empty());
+    assert_eq!(snapshot(temp.path()).len(), 1);
     client.close().await?;
     Ok(())
 }
@@ -515,22 +437,15 @@ async fn setup_preserves_and_is_idempotent() -> TestResult {
         fs::write(root.join("README.md"), "unrelated")?;
         let mut client = spawn(root, &[]).await?;
         let first = call(&client, "setup", json!({})).await?;
-        assert_keys(
-            &first,
-            &["path", "changed", "activation_marker", "instruction"],
+        assert_eq!(
+            first,
+            json!({
+                "path": "AGENTS.md",
+                "changed": original != Some(MARKER),
+                "activation_marker": MARKER,
+                "instruction": SETUP_INSTRUCTION,
+            })
         );
-        assert_eq!(first["path"], "AGENTS.md");
-        assert_eq!(first["changed"], original != Some(MARKER));
-        assert_eq!(first["activation_marker"], MARKER);
-        assert_eq!(first["instruction"], SETUP_INSTRUCTION);
-        for absent in [
-            "harness",
-            "embedded_guidance",
-            "validation_contract",
-            "migration_preflight",
-        ] {
-            assert!(first.get(absent).is_none());
-        }
         let agents = fs::read_to_string(root.join("AGENTS.md"))?;
         assert!(agents.starts_with(MARKER));
         let expected = if original == Some(MARKER) {
@@ -544,16 +459,17 @@ async fn setup_preserves_and_is_idempotent() -> TestResult {
         }
         let before = snapshot(root);
         let second = call(&client, "setup", json!({})).await?;
-        assert_keys(
-            &second,
-            &["path", "changed", "activation_marker", "instruction"],
+        assert_eq!(
+            second,
+            json!({
+                "path": "AGENTS.md",
+                "changed": false,
+                "activation_marker": MARKER,
+                "instruction": SETUP_INSTRUCTION,
+            })
         );
-        assert_eq!(second["path"], "AGENTS.md");
-        assert_eq!(second["changed"], false);
-        assert_eq!(second["activation_marker"], MARKER);
-        assert_eq!(second["instruction"], SETUP_INSTRUCTION);
         assert_eq!(before, snapshot(root));
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 3);
         client.close().await?;
     }
     Ok(())
@@ -642,91 +558,48 @@ async fn roadmap_discovery_and_selection() -> TestResult {
     fs::write(root.join("specs/roadmap.md"), ROADMAP)?;
     let before = snapshot(root);
     let milestones = call(&client, "list_milestones", json!({})).await?;
-    assert_keys(&milestones, &["path", "milestones"]);
-    assert_eq!(milestones["path"], "specs/roadmap.md");
-    assert_eq!(milestones["milestones"].as_array().unwrap().len(), 2);
-    assert_keys(
-        &milestones["milestones"][0],
-        &[
-            "milestone_id",
-            "title",
-            "anchor",
-            "task_count",
-            "completed_task_count",
-        ],
+    assert_eq!(
+        milestones,
+        json!({
+            "path": "specs/roadmap.md",
+            "milestones": [
+                {"milestone_id": "MILESTONE-009", "title": "First", "anchor": "milestone-009-first", "task_count": 2, "completed_task_count": 1},
+                {"milestone_id": "MILESTONE-001", "title": "Later", "anchor": "milestone-001-later", "task_count": 1, "completed_task_count": 0},
+            ]
+        })
     );
-    assert_eq!(milestones["milestones"][0]["milestone_id"], "MILESTONE-009");
-    assert_eq!(milestones["milestones"][0]["title"], "First");
-    assert_eq!(milestones["milestones"][0]["anchor"], "milestone-009-first");
-    assert_eq!(milestones["milestones"][0]["task_count"], 2);
-    assert_eq!(milestones["milestones"][0]["completed_task_count"], 1);
-    assert!(milestones["milestones"][0].get("tasks").is_none());
-    assert_eq!(milestones["milestones"][1]["milestone_id"], "MILESTONE-001");
-    assert_eq!(milestones["milestones"][1]["title"], "Later");
-    assert_eq!(milestones["milestones"][1]["anchor"], "milestone-001-later");
-    assert_eq!(milestones["milestones"][1]["task_count"], 1);
-    assert_eq!(milestones["milestones"][1]["completed_task_count"], 0);
     let tasks = call(
         &client,
         "list_tasks",
         json!({"milestone_id": "MILESTONE-009"}),
     )
     .await?;
-    assert_keys(&tasks, &["path", "milestone", "tasks"]);
-    assert_eq!(tasks["path"], "specs/roadmap.md");
-    assert_eq!(tasks["milestone"]["milestone_id"], "MILESTONE-009");
-    assert_eq!(tasks["milestone"]["title"], "First");
-    assert_eq!(tasks["milestone"]["anchor"], "milestone-009-first");
-    assert_keys(
-        &tasks["tasks"][0],
-        &["id", "title", "completed", "anchor", "blocked_by"],
+    assert_eq!(
+        tasks,
+        json!({
+            "path": "specs/roadmap.md",
+            "milestone": {"milestone_id": "MILESTONE-009", "title": "First", "anchor": "milestone-009-first", "task_count": 2, "completed_task_count": 1},
+            "tasks": [
+                {"id": "TASK-009", "title": "Done", "completed": true, "anchor": "task-milestone-009-task-009", "blocked_by": []},
+                {"id": "TASK-008", "title": "Next", "completed": false, "anchor": "task-milestone-009-task-008", "blocked_by": []},
+            ]
+        })
     );
-    assert_eq!(tasks["tasks"][0]["id"], "TASK-009");
-    assert_eq!(tasks["tasks"][0]["title"], "Done");
-    assert_eq!(tasks["tasks"][0]["completed"], true);
-    assert_eq!(tasks["tasks"][0]["anchor"], "task-milestone-009-task-009");
-    assert_eq!(tasks["tasks"][0]["blocked_by"], json!([]));
-    assert_eq!(tasks["tasks"][1]["id"], "TASK-008");
-    assert_eq!(tasks["tasks"][1]["title"], "Next");
-    assert_eq!(tasks["tasks"][1]["completed"], false);
-    assert_eq!(tasks["tasks"][1]["anchor"], "task-milestone-009-task-008");
-    assert_eq!(tasks["tasks"][1]["blocked_by"], json!([]));
     let next = call(&client, "next_task", json!({})).await?;
-    assert_keys(
-        &next["tasks"][0],
-        &[
-            "milestone_id",
-            "task_id",
-            "title",
-            "completed",
-            "path",
-            "description",
-            "implements",
-            "blocked_by",
-            "external_blockers",
-        ],
-    );
     assert_eq!(next["tasks"].as_array().unwrap().len(), 2);
-    assert_eq!(next["tasks"][0]["milestone_id"], "MILESTONE-009");
-    assert_eq!(next["tasks"][0]["task_id"], "TASK-008");
-    assert_eq!(next["tasks"][0]["title"], "Next");
-    assert_eq!(next["tasks"][0]["completed"], false);
-    assert_eq!(next["tasks"][0]["blocked_by"], json!([]));
-    assert_eq!(next["tasks"][0]["external_blockers"], json!([]));
-    assert!(next["tasks"][0].get("note").is_none());
     assert_eq!(
-        next["tasks"][0]["path"],
-        "specs/roadmap.md#task-milestone-009-task-008"
-    );
-    assert_eq!(
-        next["tasks"][0]["description"],
-        "Implement the next public behavior."
-    );
-    assert!(
-        next["tasks"][0]["implements"]
-            .as_str()
-            .unwrap()
-            .contains("demo/spec.md#requirement-demo-001-readiness")
+        next["tasks"][0],
+        json!({
+            "milestone_id": "MILESTONE-009",
+            "task_id": "TASK-008",
+            "title": "Next",
+            "completed": false,
+            "path": "specs/roadmap.md#task-milestone-009-task-008",
+            "description": "Implement the next public behavior.",
+            "implements": "[Readiness](demo/spec.md#requirement-demo-001-readiness)",
+            "blocked_by": [],
+            "external_blockers": [],
+        })
     );
     let next_instruction = next["instruction"].as_str().unwrap();
     assert!(
@@ -927,144 +800,62 @@ async fn spec_mcp_lists_compact_capabilities() -> TestResult {
     let before = snapshot(temp.path());
     let caps = call(&client, "list_capabilities", json!({})).await?;
     assert_eq!(caps, call(&client, "list", json!({})).await?);
-    assert_keys(&caps, &["capabilities", "totals"]);
-    assert_eq!(caps["capabilities"].as_array().unwrap().len(), 2);
-    assert_keys(&caps["capabilities"][0], CAPABILITY_SUMMARY_KEYS);
-    assert_keys(&caps["capabilities"][1], CAPABILITY_SUMMARY_KEYS);
-    assert_keys(&caps["totals"], TOTALS_KEYS);
-    assert_eq!(caps["capabilities"][0]["code"], "demo");
-    assert_eq!(caps["capabilities"][0]["path"], "specs/demo/spec.md");
+    let demo_cap = json!({
+        "code": "demo", "path": "specs/demo/spec.md", "title": "demo",
+        "purpose": "The demo capability exposes observable readiness.",
+        "requirement_count": 1, "scenario_count": 2, "covered_count": 1, "uncovered_count": 1, "coverage": 50,
+    });
     assert_eq!(
-        caps["capabilities"][0]["purpose"],
-        "The demo capability exposes observable readiness."
+        caps,
+        json!({
+            "capabilities": [
+                demo_cap,
+                {
+                    "code": "other", "path": "specs/other/spec.md", "title": "other",
+                    "purpose": "The other capability exposes observable readiness.",
+                    "requirement_count": 1, "scenario_count": 2, "covered_count": 0, "uncovered_count": 2, "coverage": 0,
+                }
+            ],
+            "totals": {"requirement_count": 2, "scenario_count": 4, "covered_count": 1, "uncovered_count": 3, "coverage": 25},
+        })
     );
-    assert_eq!(caps["capabilities"][0]["requirement_count"], 1);
-    assert_eq!(caps["capabilities"][0]["scenario_count"], 2);
-    assert_eq!(caps["capabilities"][0]["covered_count"], 1);
-    assert_eq!(caps["capabilities"][0]["uncovered_count"], 1);
-    assert_eq!(caps["capabilities"][0]["coverage"], 50);
-    assert_eq!(caps["capabilities"][1]["code"], "other");
-    assert_eq!(caps["capabilities"][1]["path"], "specs/other/spec.md");
-    assert_eq!(
-        caps["capabilities"][1]["purpose"],
-        "The other capability exposes observable readiness."
-    );
-    assert_eq!(caps["capabilities"][1]["requirement_count"], 1);
-    assert_eq!(caps["capabilities"][1]["scenario_count"], 2);
-    assert_eq!(caps["capabilities"][1]["covered_count"], 0);
-    assert_eq!(caps["capabilities"][1]["uncovered_count"], 2);
-    assert_eq!(caps["capabilities"][1]["coverage"], 0);
-    assert_eq!(
-        caps["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|capability| capability["code"].as_str().unwrap())
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["demo", "other"].into_iter().collect()
-    );
-    assert_eq!(
-        caps["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|capability| capability["path"].as_str().unwrap())
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["specs/demo/spec.md", "specs/other/spec.md"]
-            .into_iter()
-            .collect()
-    );
-    assert_eq!(caps["totals"]["requirement_count"], 2);
-    assert_eq!(caps["totals"]["scenario_count"], 4);
-    assert_eq!(caps["totals"]["covered_count"], 1);
-    assert_eq!(caps["totals"]["uncovered_count"], 3);
-    assert_eq!(caps["totals"]["coverage"], 25);
-    for key in ["requirements", "scenarios", "roadmap", "direct_tests"] {
-        assert!(caps["capabilities"][0].get(key).is_none());
-    }
+    let demo_req = json!({
+        "id": "DEMO-001", "title": "Readiness",
+        "scenario_count": 2, "covered_count": 1, "uncovered_count": 1, "coverage": 50,
+    });
     let reqs = call(
         &client,
         "list_requirements",
         json!({"capability_code": "demo"}),
     )
     .await?;
-    assert_keys(&reqs, &["capability", "requirements"]);
-    assert_keys(&reqs["capability"], CAPABILITY_SUMMARY_KEYS);
-    assert_eq!(reqs["capability"]["path"], "specs/demo/spec.md");
-    assert_eq!(reqs["capability"]["requirement_count"], 1);
-    assert_eq!(reqs["capability"]["scenario_count"], 2);
-    assert_eq!(reqs["capability"]["covered_count"], 1);
-    assert_eq!(reqs["capability"]["uncovered_count"], 1);
-    assert_eq!(reqs["capability"]["coverage"], 50);
-    assert_eq!(reqs["requirements"].as_array().unwrap().len(), 1);
-    assert_keys(&reqs["requirements"][0], REQUIREMENT_SUMMARY_KEYS);
-    assert_eq!(reqs["requirements"][0]["id"], "DEMO-001");
-    assert_eq!(reqs["requirements"][0]["scenario_count"], 2);
-    assert_eq!(reqs["requirements"][0]["covered_count"], 1);
-    assert_eq!(reqs["requirements"][0]["uncovered_count"], 1);
-    assert_eq!(reqs["requirements"][0]["coverage"], 50);
-    assert!(reqs["requirements"][0].get("scenarios").is_none());
+    assert_eq!(
+        reqs,
+        json!({"capability": demo_cap, "requirements": [demo_req]})
+    );
     let scenarios = call(
         &client,
         "list_scenarios",
         json!({"requirement_code": "DEMO-001"}),
     )
     .await?;
-    assert_keys(&scenarios, &["capability", "requirement", "scenarios"]);
-    assert_keys(&scenarios["capability"], CAPABILITY_SUMMARY_KEYS);
-    assert_keys(&scenarios["requirement"], REQUIREMENT_SUMMARY_KEYS);
-    assert_eq!(scenarios["capability"]["code"], "demo");
-    assert_eq!(scenarios["capability"]["path"], "specs/demo/spec.md");
-    assert_eq!(scenarios["capability"]["requirement_count"], 1);
-    assert_eq!(scenarios["capability"]["scenario_count"], 2);
-    assert_eq!(scenarios["capability"]["covered_count"], 1);
-    assert_eq!(scenarios["capability"]["uncovered_count"], 1);
-    assert_eq!(scenarios["capability"]["coverage"], 50);
-    assert_eq!(scenarios["requirement"]["id"], "DEMO-001");
-    assert_eq!(scenarios["requirement"]["title"], "Readiness");
-    assert_eq!(scenarios["requirement"]["scenario_count"], 2);
-    assert_eq!(scenarios["requirement"]["covered_count"], 1);
-    assert_eq!(scenarios["requirement"]["uncovered_count"], 1);
-    assert_eq!(scenarios["requirement"]["coverage"], 50);
-    assert_eq!(scenarios["scenarios"].as_array().unwrap().len(), 2);
-    assert_keys(&scenarios["scenarios"][0], SCENARIO_KEYS);
-    assert_eq!(scenarios["scenarios"][0]["code"], "(DEMO-001-a)");
-    assert_eq!(scenarios["scenarios"][0]["name"], "Ready response");
     assert_eq!(
-        scenarios["scenarios"][0]["anchor"],
-        "scenario-ready-response"
-    );
-    assert_eq!(scenarios["scenarios"][0]["state"], "direct");
-    assert_eq!(
-        scenarios["scenarios"][0]["direct_tests"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_keys(
-        &scenarios["scenarios"][0]["direct_tests"][0],
-        TEST_REFERENCE_KEYS,
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["direct_tests"][0]["path"],
-        "demo/tests/evidence.rs"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["direct_tests"][0]["symbol"],
-        "readiness"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["implementation_roadmap"],
-        json!([])
-    );
-    assert_keys(&scenarios["scenarios"][1], SCENARIO_KEYS);
-    assert_eq!(scenarios["scenarios"][1]["state"], "uncovered");
-    assert_eq!(scenarios["scenarios"][1]["name"], "Uncovered behavior");
-    assert_eq!(scenarios["scenarios"][1]["direct_tests"], json!([]));
-    assert_eq!(
-        scenarios["scenarios"][1]["implementation_roadmap"],
-        json!([])
+        scenarios,
+        json!({
+            "capability": demo_cap,
+            "requirement": demo_req,
+            "scenarios": [
+                {
+                    "code": "(DEMO-001-a)", "name": "Ready response", "anchor": "scenario-ready-response",
+                    "state": "direct", "direct_tests": [{"path": "demo/tests/evidence.rs", "symbol": "readiness"}],
+                    "implementation_roadmap": [],
+                },
+                {
+                    "code": "(DEMO-001-b)", "name": "Uncovered behavior", "anchor": "scenario-uncovered-behavior",
+                    "state": "uncovered", "direct_tests": [], "implementation_roadmap": [],
+                },
+            ]
+        })
     );
     for (name, args) in [
         ("list_requirements", json!({})),
@@ -1137,29 +928,11 @@ async fn spec_mcp_repairs_stale_overview() -> TestResult {
     )?;
     let mut client = spawn(root, &[]).await?;
     let result = call(&client, "validate", json!({})).await?;
-    assert_keys(
-        &result,
-        &["valid", "repaired", "failure", "issues", "totals"],
+    let expected_totals = json!({"requirement_count": 1, "scenario_count": 2, "covered_count": 1, "uncovered_count": 1, "coverage": 50});
+    assert_eq!(
+        result,
+        json!({"valid": true, "repaired": true, "failure": null, "issues": [], "totals": expected_totals})
     );
-    assert_eq!(result["valid"], true, "{result}");
-    assert_eq!(result["repaired"], true);
-    assert!(result["failure"].is_null());
-    assert_eq!(result["issues"], json!([]));
-    assert_keys(&result["totals"], TOTALS_KEYS);
-    assert_eq!(result["totals"]["requirement_count"], 1);
-    assert_eq!(result["totals"]["scenario_count"], 2);
-    assert_eq!(result["totals"]["covered_count"], 1);
-    assert_eq!(result["totals"]["uncovered_count"], 1);
-    assert_eq!(result["totals"]["coverage"], 50);
-    for key in [
-        "repository",
-        "capabilities",
-        "scenarios",
-        "roadmap",
-        "direct_tests",
-    ] {
-        assert!(result.get(key).is_none());
-    }
     let overview = fs::read_to_string(root.join("specs/README.md"))?;
     assert!(overview.starts_with(
         "# System Specifications\n\nThe authoritative specification of every capability is linked from the dashboard below.\n\n"
@@ -1207,30 +980,26 @@ async fn spec_mcp_repairs_stale_overview() -> TestResult {
     assert!(!root.join("specs/roadmap.md").exists());
 
     let capabilities = call(&client, "list_capabilities", json!({})).await?;
-    assert_keys(&capabilities, &["capabilities", "totals"]);
-    assert_eq!(capabilities["capabilities"].as_array().unwrap().len(), 1);
+    let demo_cap = json!({
+        "code": "demo", "path": "specs/demo/spec.md", "title": "demo",
+        "purpose": "The demo capability exposes observable readiness.",
+        "requirement_count": 1, "scenario_count": 2, "covered_count": 1, "uncovered_count": 1, "coverage": 50,
+    });
     assert_eq!(
-        capabilities["capabilities"][0]["path"],
-        "specs/demo/spec.md"
+        capabilities,
+        json!({"capabilities": [demo_cap], "totals": expected_totals})
     );
-    assert_eq!(capabilities["capabilities"][0]["requirement_count"], 1);
-    assert_eq!(capabilities["capabilities"][0]["scenario_count"], 2);
-    assert_eq!(capabilities["capabilities"][0]["covered_count"], 1);
-    assert_eq!(capabilities["capabilities"][0]["uncovered_count"], 1);
-    assert_eq!(capabilities["capabilities"][0]["coverage"], 50);
-    assert_eq!(capabilities["totals"], result["totals"]);
     let requirements = call(
         &client,
         "list_requirements",
         json!({"capability_code": "demo"}),
     )
     .await?;
-    assert_eq!(requirements["requirements"].as_array().unwrap().len(), 1);
-    assert_eq!(requirements["requirements"][0]["id"], "DEMO-001");
-    assert_eq!(requirements["requirements"][0]["scenario_count"], 2);
-    assert_eq!(requirements["requirements"][0]["covered_count"], 1);
-    assert_eq!(requirements["requirements"][0]["uncovered_count"], 1);
-    assert_eq!(requirements["requirements"][0]["coverage"], 50);
+    let demo_req = json!({"id": "DEMO-001", "title": "Readiness", "scenario_count": 2, "covered_count": 1, "uncovered_count": 1, "coverage": 50});
+    assert_eq!(
+        requirements,
+        json!({"capability": demo_cap, "requirements": [demo_req]})
+    );
     let scenarios = call(
         &client,
         "list_scenarios",
@@ -1240,26 +1009,17 @@ async fn spec_mcp_repairs_stale_overview() -> TestResult {
     assert_eq!(scenarios["scenarios"].as_array().unwrap().len(), 2);
     assert_eq!(scenarios["scenarios"][0]["state"], "direct");
     assert_eq!(
-        scenarios["scenarios"][0]["direct_tests"][0]["path"],
-        "demo/tests/evidence.rs"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["direct_tests"][0]["symbol"],
-        "readiness"
+        scenarios["scenarios"][0]["direct_tests"],
+        json!([{"path": "demo/tests/evidence.rs", "symbol": "readiness"}])
     );
     assert_eq!(scenarios["scenarios"][1]["state"], "uncovered");
     assert_eq!(scenarios["scenarios"][1]["direct_tests"], json!([]));
     let before = snapshot(root);
     let second = call(&client, "validate", json!({})).await?;
-    assert_keys(
-        &second,
-        &["valid", "repaired", "failure", "issues", "totals"],
+    assert_eq!(
+        second,
+        json!({"valid": true, "repaired": false, "failure": null, "issues": [], "totals": expected_totals})
     );
-    assert_eq!(second["valid"], true, "{second}");
-    assert_eq!(second["repaired"], false);
-    assert!(second["failure"].is_null());
-    assert_eq!(second["issues"], json!([]));
-    assert_eq!(second["totals"], result["totals"]);
     assert_eq!(
         capabilities,
         call(&client, "list_capabilities", json!({})).await?
@@ -1570,30 +1330,33 @@ async fn spec_mcp_repairs_roadmap_overview() -> TestResult {
             .is_none()
     );
     let milestones = call(&client, "list_milestones", json!({})).await?;
-    assert_eq!(milestones["path"], "specs/roadmap.md");
-    assert_eq!(milestones["milestones"][0]["milestone_id"], "MILESTONE-009");
-    assert_eq!(milestones["milestones"][0]["title"], "First");
-    assert_eq!(milestones["milestones"][0]["anchor"], "milestone-009-first");
-    assert_eq!(milestones["milestones"][1]["milestone_id"], "MILESTONE-001");
-    assert_eq!(milestones["milestones"][1]["title"], "Later");
-    assert_eq!(milestones["milestones"][1]["anchor"], "milestone-001-later");
+    assert_eq!(
+        milestones,
+        json!({
+            "path": "specs/roadmap.md",
+            "milestones": [
+                {"milestone_id": "MILESTONE-009", "title": "First", "anchor": "milestone-009-first", "task_count": 2, "completed_task_count": 1},
+                {"milestone_id": "MILESTONE-001", "title": "Later", "anchor": "milestone-001-later", "task_count": 1, "completed_task_count": 0},
+            ]
+        })
+    );
     let tasks = call(
         &client,
         "list_tasks",
         json!({"milestone_id": "MILESTONE-009"}),
     )
     .await?;
-    assert_eq!(tasks["path"], "specs/roadmap.md");
-    assert_eq!(tasks["tasks"][0]["id"], "TASK-009");
-    assert_eq!(tasks["tasks"][0]["title"], "Done");
-    assert_eq!(tasks["tasks"][0]["completed"], true);
-    assert_eq!(tasks["tasks"][0]["blocked_by"], json!([]));
-    assert_eq!(tasks["tasks"][1]["id"], "TASK-008");
-    assert_eq!(tasks["tasks"][1]["title"], "Next");
-    assert_eq!(tasks["tasks"][1]["completed"], false);
-    assert_eq!(tasks["tasks"][1]["blocked_by"], json!([]));
-    assert_eq!(tasks["tasks"][0]["anchor"], "task-milestone-009-task-009");
-    assert_eq!(tasks["tasks"][1]["anchor"], "task-milestone-009-task-008");
+    assert_eq!(
+        tasks,
+        json!({
+            "path": "specs/roadmap.md",
+            "milestone": {"milestone_id": "MILESTONE-009", "title": "First", "anchor": "milestone-009-first", "task_count": 2, "completed_task_count": 1},
+            "tasks": [
+                {"id": "TASK-009", "title": "Done", "completed": true, "anchor": "task-milestone-009-task-009", "blocked_by": []},
+                {"id": "TASK-008", "title": "Next", "completed": false, "anchor": "task-milestone-009-task-008", "blocked_by": []},
+            ]
+        })
+    );
     let scenarios = call(
         &client,
         "list_scenarios",
@@ -1601,24 +1364,11 @@ async fn spec_mcp_repairs_roadmap_overview() -> TestResult {
     )
     .await?;
     assert_eq!(
-        scenarios["scenarios"][0]["implementation_roadmap"][0]["milestone_id"],
-        "MILESTONE-009"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["implementation_roadmap"][0]["task_id"],
-        "TASK-008"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["implementation_roadmap"][0]["title"],
-        "Next"
-    );
-    assert_eq!(
-        scenarios["scenarios"][0]["implementation_roadmap"][0]["path"],
-        "specs/roadmap.md#task-milestone-009-task-008"
-    );
-    assert_keys(
-        &scenarios["scenarios"][0]["implementation_roadmap"][0],
-        &["milestone_id", "task_id", "title", "path"],
+        scenarios["scenarios"][0]["implementation_roadmap"],
+        json!([{
+            "milestone_id": "MILESTONE-009", "task_id": "TASK-008",
+            "title": "Next", "path": "specs/roadmap.md#task-milestone-009-task-008",
+        }])
     );
     let overview = fs::read_to_string(root.join("specs/README.md"))?;
     for absent in [
@@ -1995,7 +1745,7 @@ async fn spec_mcp_enforces_allow_repo_for_request_cwd() -> TestResult {
             assert_eq!(before, snapshot(denied.path()));
             assert_eq!(primary_before, snapshot(allowed.path()));
             assert_eq!(worktree_before, snapshot(&allowed_worktree));
-            assert!(snapshot(process.path()).is_empty());
+            assert_eq!(snapshot(process.path()).len(), 1);
         }
         let primary_before = snapshot(allowed.path());
         let worktree_before = snapshot(&allowed_worktree);
@@ -2042,7 +1792,7 @@ async fn spec_mcp_enforces_allow_repo_for_request_cwd() -> TestResult {
         }
     }
     assert_eq!(authority(&client, "spec-auth").await?["version"], "1");
-    assert!(snapshot(process.path()).is_empty());
+    assert_eq!(snapshot(process.path()).len(), 1);
     client.close().await?;
     Ok(())
 }

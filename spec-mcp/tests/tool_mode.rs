@@ -2,15 +2,28 @@
     clippy::too_many_lines,
     reason = "end-to-end mode and authorization lifecycle"
 )]
-use rmcp::{
-    model::CallToolRequestParams,
-    service::ServiceExt,
-    transport::{StreamableHttpClientTransport, TokioChildProcess},
+use crate::stdio::{companion_path, start_http};
+use serde_json::json;
+use std::{error::Error, time::Duration};
+use test_support::{
+    mcp::{assert_rejected, call_json, call_text, list_tools, spawn_stdio, stop_http},
+    tool_mode::{assert_described, verify_startup},
 };
-use serde_json::{Value, json};
-use std::error::Error;
-#[path = "../../cmd-mcp/tests/support/companion_path.rs"]
-mod companion_path;
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+const CODEMODE_TOOLS: &[&str] = &[
+    "list_capabilities",
+    "list_milestones",
+    "list_requirements",
+    "list_scenarios",
+    "list_tasks",
+    "next_task",
+    "reconcile",
+    "setup",
+    "spec_auth",
+    "task_auth",
+    "validate",
+];
 
 // Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
 // Every workspace MCP server supports startup direct and codemode tool exposure without duplicating execution or weakening authorization.
@@ -23,22 +36,7 @@ mod companion_path;
 #[tokio::test]
 async fn tool_modes_and_repository_gate() -> Result<(), Box<dyn Error>> {
     let binary = env!("CARGO_BIN_EXE_spec-mcp");
-    assert!(
-        String::from_utf8(
-            std::process::Command::new(binary)
-                .arg("--help")
-                .output()?
-                .stdout
-        )?
-        .contains("--tool-mode")
-    );
-    assert!(
-        !std::process::Command::new(binary)
-            .args(["--tool-mode", "invalid"])
-            .output()?
-            .status
-            .success()
-    );
+    verify_startup(binary);
     let root = tempfile::tempdir()?;
     for args in [
         &["init", "-q"][..],
@@ -81,84 +79,43 @@ async fn tool_modes_and_repository_gate() -> Result<(), Box<dyn Error>> {
         if let Some(mode) = mode {
             command.args(["--tool-mode", mode]);
         }
-        let mut client = ().serve(TokioChildProcess::new(command)?).await?;
-        let tools = client.peer().list_all_tools().await?;
+        let mut client = spawn_stdio(command).await?;
+        let tools = list_tools(&client).await;
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
         names.sort();
         if mode != Some("codemode") {
             assert_eq!(names, ["spec_command"]);
-            let result = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("spec_command")
-                        .with_arguments(json!({"args":["spec-auth"]}).as_object().unwrap().clone()),
-                )
-                .await?;
-            assert!(
-                result.content[0]
-                    .as_text()
-                    .unwrap()
-                    .text
-                    .contains("instruction: |")
-            );
+            let text = call_text(
+                &client,
+                "spec_command",
+                json!({"args":["spec-auth"]}),
+                TIMEOUT,
+            )
+            .await;
+            assert!(text.contains("instruction: |"));
         } else {
-            assert_eq!(
-                names,
-                [
-                    "list_capabilities",
-                    "list_milestones",
-                    "list_requirements",
-                    "list_scenarios",
-                    "list_tasks",
-                    "next_task",
-                    "reconcile",
-                    "setup",
-                    "spec_auth",
-                    "task_auth",
-                    "validate"
-                ]
-            );
-            let rejected = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("spec_command")
-                        .with_arguments(json!({"args":["--help"]}).as_object().unwrap().clone()),
-                )
-                .await;
-            assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
-            let result = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("spec_auth")
-                        .with_arguments(json!({}).as_object().unwrap().clone()),
-                )
-                .await?;
-            let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text)?;
+            assert_eq!(names, CODEMODE_TOOLS);
+            assert_rejected(&client, "spec_command", json!({"args":["--help"]})).await;
+            let value = call_json(&client, "spec_auth", json!({}), TIMEOUT).await;
             assert_eq!(value["version"], "1");
             assert_described(&tools, "spec_auth", &value);
-            let result = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("list_requirements").with_arguments(
-                        json!({"capability_code":"demo","cwd":root.path()})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    ),
-                )
-                .await?;
-            let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text)?;
+            let value = call_json(
+                &client,
+                "list_requirements",
+                json!({"capability_code":"demo","cwd":root.path()}),
+                TIMEOUT,
+            )
+            .await;
             assert_eq!(value["requirements"][0]["id"], "DEMO-001", "{value}");
             assert_described(&tools, "list_requirements", &value);
             let outside = tempfile::tempdir()?;
-            let result = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("list_capabilities")
-                        .with_arguments(json!({"cwd":outside.path()}).as_object().unwrap().clone()),
-                )
-                .await?;
-            let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text)?;
+            let value = call_json(
+                &client,
+                "list_capabilities",
+                json!({"cwd":outside.path()}),
+                TIMEOUT,
+            )
+            .await;
             assert!(value.get("capabilities").is_none(), "{value}");
             assert_described(&tools, "list_capabilities", &value);
             for (name, args) in [
@@ -172,15 +129,7 @@ async fn tool_modes_and_repository_gate() -> Result<(), Box<dyn Error>> {
                 ("setup", json!({})),
                 ("validate", json!({})),
             ] {
-                let result = client
-                    .peer()
-                    .call_tool(
-                        CallToolRequestParams::new(name)
-                            .with_arguments(args.as_object().unwrap().clone()),
-                    )
-                    .await?;
-                let value: Value =
-                    serde_json::from_str(&result.content[0].as_text().unwrap().text)?;
+                let value = call_json(&client, name, args, TIMEOUT).await;
                 assert_described(&tools, name, &value);
                 if name == "list_milestones" {
                     assert_eq!(value["milestones"][0]["milestone_id"], "MILESTONE-001");
@@ -214,114 +163,28 @@ async fn tool_modes_and_repository_gate() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn assert_described(tools: &[rmcp::model::Tool], name: &str, value: &Value) {
-    let description = tools
-        .iter()
-        .find(|t| t.name == name)
-        .unwrap()
-        .description
-        .as_deref()
-        .unwrap();
-    for key in value.as_object().unwrap().keys() {
-        assert!(
-            description.contains(key),
-            "{name}: {key} missing in {description}"
-        );
-    }
-}
-
 async fn http_mode(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    use std::{process::Stdio, time::Duration};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let address = listener.local_addr()?;
-    drop(listener);
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_spec-mcp"))
-        .current_dir(root)
-        .env(
-            "PATH",
-            companion_path::path_with_companion(
-                env!("CARGO_BIN_EXE_spec-cli"),
-                std::env::var_os("PATH"),
-            ),
-        )
-        .args([
-            "--tool-mode",
-            "codemode",
-            "--allow-repo",
-            "example/repo",
-            "--bind",
-            &address.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let url = format!("http://{address}/mcp");
-    let mut connected = None;
-    for _ in 0..100 {
-        if let Ok(Ok(client)) = tokio::time::timeout(
-            Duration::from_secs(2),
-            ().serve(StreamableHttpClientTransport::from_uri(url.clone())),
-        )
+    let (_url, client, child) = start_http(
+        root,
+        &["--tool-mode", "codemode", "--allow-repo", "example/repo"],
+    )
+    .await;
+    let mut names: Vec<_> = list_tools(&client)
         .await
-        {
-            connected = Some(client);
-            break;
-        }
-        assert!(child.try_wait()?.is_none());
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let mut client = connected.expect("HTTP startup");
-    let mut names: Vec<_> = client
-        .peer()
-        .list_all_tools()
-        .await?
         .into_iter()
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        [
-            "list_capabilities",
-            "list_milestones",
-            "list_requirements",
-            "list_scenarios",
-            "list_tasks",
-            "next_task",
-            "reconcile",
-            "setup",
-            "spec_auth",
-            "task_auth",
-            "validate"
-        ]
-    );
-    let rejected = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("spec_command")
-                .with_arguments(json!({"args":["--help"]}).as_object().unwrap().clone()),
-        )
-        .await;
-    assert!(rejected.is_err() || rejected.unwrap().is_error == Some(true));
+    assert_eq!(names, CODEMODE_TOOLS);
+    assert_rejected(&client, "spec_command", json!({"args":["--help"]})).await;
     let outside = tempfile::tempdir()?;
     for (cwd, permitted) in [(root, true), (outside.path(), false)] {
-        let result = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("list_milestones")
-                    .with_arguments(json!({"cwd":cwd}).as_object().unwrap().clone()),
-            )
-            .await?;
-        let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text)?;
+        let value = call_json(&client, "list_milestones", json!({"cwd":cwd}), TIMEOUT).await;
         assert_eq!(value.get("milestones").is_some(), permitted, "{value}");
         if !permitted {
             assert!(value["issues"].is_array(), "{value}");
         }
     }
-    client.close().await?;
-    child.kill().await?;
-    child.wait().await?;
+    stop_http(client, child).await;
     Ok(())
 }

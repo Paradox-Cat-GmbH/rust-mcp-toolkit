@@ -3,7 +3,8 @@ use cap_fs_ext::OpenOptionsExt;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{ambient_authority, fs::Dir, fs::OpenOptions};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     io::{self, Read, Write},
     path::{Component, Path},
 };
@@ -27,6 +28,7 @@ pub(crate) struct RepositoryIo {
     root: Dir,
     bytes_read: Cell<usize>,
     entries_seen: Cell<usize>,
+    cache: RefCell<HashMap<String, String>>,
 }
 
 impl RepositoryIo {
@@ -35,15 +37,28 @@ impl RepositoryIo {
             root: Dir::open_ambient_dir(root, ambient_authority())?,
             bytes_read: Cell::new(0),
             entries_seen: Cell::new(0),
+            cache: RefCell::new(HashMap::new()),
         })
     }
 
     pub(crate) fn read_text(&self, relative: &str) -> io::Result<String> {
+        if let Some(cached) = self.cache.borrow().get(relative) {
+            return Ok(cached.clone());
+        }
         let (parent, leaf) = self.open_parent(relative)?;
-        self.read_leaf(&parent, &leaf)
+        let text = self.read_leaf(&parent, &leaf)?;
+        if relative.starts_with("specs/") {
+            self.cache
+                .borrow_mut()
+                .insert(relative.to_owned(), text.clone());
+        }
+        Ok(text)
     }
 
     pub(crate) fn read_optional_text(&self, relative: &str) -> io::Result<Option<String>> {
+        if let Some(cached) = self.cache.borrow().get(relative) {
+            return Ok(Some(cached.clone()));
+        }
         let (parent, leaf) = match self.open_parent(relative) {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -54,8 +69,13 @@ impl RepositoryIo {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        self.read_leaf_with_metadata(&parent, &leaf, metadata)
-            .map(Some)
+        let text = self.read_leaf_with_metadata(&parent, &leaf, metadata)?;
+        if relative.starts_with("specs/") {
+            self.cache
+                .borrow_mut()
+                .insert(relative.to_owned(), text.clone());
+        }
+        Ok(Some(text))
     }
 
     pub(crate) fn collect_spec_files(&self) -> Result<Vec<String>, SpecScanError> {
@@ -118,7 +138,9 @@ impl RepositoryIo {
         Self::check_cancelled()?;
         // Do not clean up by name after a failed write: another actor could
         // have replaced that name.
-        parent.rename(&temporary, &parent, &leaf)
+        parent.rename(&temporary, &parent, &leaf)?;
+        self.cache.borrow_mut().remove(relative);
+        Ok(())
     }
 
     fn open_directory(&self, relative: &str) -> io::Result<Dir> {

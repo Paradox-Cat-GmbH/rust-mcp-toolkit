@@ -1,12 +1,11 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, canonicalize_cwd, parse_timeout_seconds,
-    progress_reporter, run_cmd, serialize_execution_for_mode, serve_http,
+    progress_reporter, run_cmd, serialize_execution_for_mode, serve_mcp,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServiceExt, tool};
+use rmcp::{RoleServer, tool};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -86,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
     let timeout = Duration::from_secs(cli.timeout_seconds);
     let tool_mode = cli.tool_mode;
     eprintln!("blender_mcp: starting MCP server");
-    if let Some(bind) = cli.bind {
+    if let Some(bind) = &cli.bind {
         let address: std::net::SocketAddr = bind
             .parse()
             .map_err(|_| anyhow::anyhow!("HTTP bind address must be numeric: {bind}"))?;
@@ -94,16 +93,11 @@ async fn main() -> anyhow::Result<()> {
             address.ip().is_loopback(),
             "refusing to expose blender-mcp over non-loopback HTTP bind address {bind}"
         );
-        serve_http(&bind, "blender_mcp", move || {
-            Ok(BlenderServer { timeout, tool_mode })
-        })
-        .await?;
-    } else {
-        BlenderServer { timeout, tool_mode }
-            .serve(stdio())
-            .await?
-            .waiting()
-            .await?;
     }
-    Ok(())
+    serve_mcp(
+        cli.bind,
+        "blender_mcp",
+        BlenderServer { timeout, tool_mode },
+    )
+    .await
 }

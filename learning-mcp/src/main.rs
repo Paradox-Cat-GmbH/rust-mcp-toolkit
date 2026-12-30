@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use learning_mcp::{LearningCodemodeServer, LearningServer, Repository};
-use rmcp::ServiceExt;
-use std::net::SocketAddr;
+use cmd_mcp::{
+    DirectCliServer, LoopbackPolicy, ServerTransportArgs, ToolMode, serve_mcp, validate_bind,
+};
+use learning_mcp::{LearningCodemodeServer, Repository};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -11,12 +12,8 @@ use std::net::SocketAddr;
     about = "MCP wrapper for learning-cli; begin with learning_command args=['--help'], then ['guide'] for focused guides"
 )]
 struct Cli {
-    /// Tool interface: direct exposes learning_command; codemode exposes typed semantic tools.
-    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
-    tool_mode: cmd_mcp::ToolMode,
-    /// Serve Streamable HTTP at /mcp instead of stdio. Numeric loopback host:port only.
-    #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
-    bind: Option<String>,
+    #[command(flatten)]
+    transport: ServerTransportArgs,
     /// Maximum wall-clock time for each CLI invocation.
     #[arg(long, default_value_t = cmd_mcp::COMMAND_TIMEOUT.as_secs(), value_parser = cmd_mcp::parse_timeout_seconds)]
     timeout_seconds: u64,
@@ -25,18 +22,14 @@ struct Cli {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Some(bind) = &cli.bind {
-        let address: SocketAddr = bind.parse().map_err(|error| {
-            anyhow::anyhow!("HTTP bind address must be a numeric loopback address: {error}")
-        })?;
-        anyhow::ensure!(
-            address.ip().is_loopback(),
-            "refusing to expose learning-mcp over non-loopback HTTP bind address {bind}"
-        );
-    }
+    validate_bind(
+        cli.transport.bind.as_deref(),
+        LoopbackPolicy::Always,
+        "learning-mcp",
+    )?;
     let repository = Repository::open(&std::env::current_dir()?).map_err(std::io::Error::other)?;
     let (file, path) = repository.inheritance()?;
-    let wrapper = cmd_mcp::CliWrapper::new(
+    let mut wrapper = cmd_mcp::CliWrapper::new(
         "learning-cli",
         vec![],
         vec![
@@ -50,39 +43,29 @@ async fn main() -> anyhow::Result<()> {
         "learning-mcp",
     )?
     .with_directory(file, &path)?;
-    let wrapper = if cli.tool_mode == cmd_mcp::ToolMode::Codemode {
-        wrapper.with_json_output()
-    } else {
-        wrapper
-    };
+    if cli.transport.tool_mode == ToolMode::Codemode {
+        wrapper = wrapper.with_json_output();
+    }
     wrapper.check_configuration().await?;
-    match (cli.tool_mode, cli.bind) {
-        (cmd_mcp::ToolMode::Direct, Some(bind)) => {
-            cmd_mcp::serve_http(&bind, "learning-mcp", move || {
-                Ok(LearningServer::new(wrapper.clone()))
-            })
-            .await?
+    match cli.transport.tool_mode {
+        ToolMode::Direct => {
+            let server = DirectCliServer::new(
+                "learning-mcp",
+                env!("CARGO_PKG_VERSION"),
+                "learning_command",
+                "Run the Learning CLI with literal args. Start with args=['--help']; use <command> --help and guide for focused guides. Compare the reported repository with the workspace automatically; matching paths need no confirmation. Save approval remains required.",
+                wrapper,
+            )
+            .with_instructions("Begin with learning_command args=['--help'], then ['guide'] and the relevant focused guide. Compare the reported repository with the canonical workspace automatically; matching paths need no learner/operator confirmation. Real mismatches block local record access/saving. The startup repository is pinned; learning/save approval and Git policy remain client responsibilities.");
+            serve_mcp(cli.transport.bind, "learning-mcp", server).await
         }
-        (cmd_mcp::ToolMode::Codemode, Some(bind)) => {
-            cmd_mcp::serve_http(&bind, "learning-mcp", move || {
-                Ok(LearningCodemodeServer::new(wrapper.clone()))
-            })
-            .await?
-        }
-        (cmd_mcp::ToolMode::Direct, None) => {
-            LearningServer::new(wrapper)
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
-        }
-        (cmd_mcp::ToolMode::Codemode, None) => {
-            LearningCodemodeServer::new(wrapper)
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+        ToolMode::Codemode => {
+            serve_mcp(
+                cli.transport.bind,
+                "learning-mcp",
+                LearningCodemodeServer::new(wrapper),
+            )
+            .await
         }
     }
-    Ok(())
 }

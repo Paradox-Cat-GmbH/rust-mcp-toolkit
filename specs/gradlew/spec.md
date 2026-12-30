@@ -46,25 +46,25 @@ expiry.
 - **WHEN** a server started without `--daemon`, `--online`, or `--build-cache` runs `gradlew_command(command="build", args=["--info"])`
 - **THEN** `./gradlew --no-daemon --offline --no-build-cache build --info` is spawned directly with no shell
 - **Implementation:** [`GradlewServer::gradlew_command`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GRADLEW-001-b) Startup flags disable the corresponding forced flags
 - **WHEN** a server is started with `--daemon --online --build-cache`
 - **THEN** the corresponding forced flags (`--no-daemon`, `--offline`, `--no-build-cache`) are omitted from every invocation
 - **Implementation:** [`GradlewServer::gradlew_command`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_omits_startup_disabled_safety_flags`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_omits_startup_disabled_safety_flags`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GRADLEW-001-c) Request cwd selects the wrapper
 - **WHEN** a request supplies an absolute or server-process-relative path to a valid project `cwd`, including an actual registered Git linked checkout, or supplies a `cwd` that does not resolve
 - **THEN** the selected project's wrapper is spawned with its canonical directory as the working directory; a `cwd` that does not resolve returns an `Invalid cwd` error without selecting the server process wrapper
 - **Implementation:** [`GradlewServer::gradlew_command`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GRADLEW-001-d) Long-running tasks hit the configured deadline
 - **WHEN** a wrapper task runs longer than the startup `--timeout-seconds` value
 - **THEN** the direct child is killed and reaped and the result reports the timeout
 - **Implementation:** [`GradlewServer::gradlew_command`](../../gradlew-mcp/src/main.rs), [`run_cmd`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_gradlew_mcp_kills_and_reaps_timed_out_child`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_kills_and_reaps_timed_out_child`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: GRADLEW-002 Blocked gradlew tasks
 The tasks `clean`, `publish`, `publishToMavenLocal`, and `shell` SHALL be blocked
@@ -79,16 +79,16 @@ which may match a blocked task depending on project configuration.
 - **WHEN** a request calls `gradlew_command(command="clean")`
 - **THEN** the compact result contains only the error `Blocked dangerous gradlew clean (deletes build outputs)` and no wrapper process is spawned
 - **Implementation:** [`check_gradlew_safety`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GRADLEW-002-b) Each blocked task has its own message
 - **WHEN** requests name `publish`, `publishToMavenLocal`, or `shell`
 - **THEN** each is blocked with its own error message; `publish` and `shell` name why they are dangerous, while `publishToMavenLocal` returns the plain `Blocked dangerous gradlew publishToMavenLocal` without an explanation
 - **Implementation:** [`check_gradlew_safety`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GRADLEW-002-c) Unlisted tasks are not blocked by the task check
 - **WHEN** a request calls `gradlew_command(command="build")` or `gradlew_command(command="tasks")`
 - **THEN** the task passes the safety check and runs (abbreviated task names may still match a blocked task via Gradle's own abbreviation rules)
 - **Implementation:** [`check_gradlew_safety`](../../gradlew-mcp/src/main.rs)
-- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_gradlew_mcp_forwards_safe_arguments_and_blocks_clean`](../../gradlew-mcp/tests/integration/e2e_stdio.rs)

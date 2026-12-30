@@ -194,30 +194,12 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     cmd_mcp::RestToolRegistry::build("confluence", specs)
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    /// Case-insensitive substring over path, category and summary (max 256 bytes).
-    search: Option<String>,
-    /// Exact category returned by overview.
-    category: Option<String>,
-    /// Exact endpoint template; use {id} or {spaceKey}, not a concrete ID/key.
-    path: Option<String>,
-    /// Zero-based offset into matching summaries.
-    offset: Option<usize>,
-    /// Default 20, range 1..=50.
-    limit: Option<usize>,
-}
-
 fn matches(template: &str, path: &str) -> bool {
     let a: Vec<_> = template.split('/').collect();
     let b: Vec<_> = path.split('/').collect();
     a.len() == b.len()
         && a.iter().zip(b).all(|(expected, actual)| match *expected {
-            "{id}" => {
-                actual.bytes().all(|b| b.is_ascii_digit())
-                    && actual.parse::<u64>().is_ok_and(|id| id > 0)
-            }
+            "{id}" => cmd_mcp::decimal_in_range(actual, 1, u64::MAX),
             "{spaceKey}" => !actual.is_empty(),
             literal => literal == actual,
         })
@@ -251,10 +233,22 @@ pub(crate) fn authorize_get(path: &str, query: &BTreeMap<String, String>) -> Res
     }
     for (key, value) in query {
         match key.as_str() {
-            "start" if decimal(value).is_none_or(|v| v > u32::MAX as u64) => return Err("start must be a nonnegative decimal integer at most 4294967295".into()),
-            "limit" if !decimal(value).is_some_and(|v| (1..=200).contains(&v)) => return Err("limit must be a decimal integer in 1..=200".into()),
-            "version" if decimal(value).is_none_or(|v| v == 0) => return Err("version must be a positive decimal integer".into()),
-            "expand" if value.is_empty() || value.split(',').any(|v| !endpoint.expand.contains(&v)) => return Err("Only this endpoint's safe catalogued expansions are allowed; rendered bodies/macros are blocked".into()),
+            "start" if !cmd_mcp::decimal_in_range(value, 0, u32::MAX as u64) => {
+                return Err(
+                    "start must be a nonnegative decimal integer at most 4294967295".into(),
+                );
+            }
+            "limit" if !cmd_mcp::decimal_in_range(value, 1, 200) => {
+                return Err("limit must be a decimal integer in 1..=200".into());
+            }
+            "version" if !cmd_mcp::decimal_in_range(value, 1, u64::MAX) => {
+                return Err("version must be a positive decimal integer".into());
+            }
+            "expand"
+                if value.is_empty() || value.split(',').any(|v| !endpoint.expand.contains(&v)) =>
+            {
+                return Err("Only this endpoint's safe catalogued expansions are allowed; rendered bodies/macros are blocked".into());
+            }
             _ => {}
         }
     }
@@ -264,21 +258,8 @@ pub(crate) fn authorize_get(path: &str, query: &BTreeMap<String, String>) -> Res
     Ok(())
 }
 
-fn decimal(value: &str) -> Option<u64> {
-    value
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| value.parse().ok())
-        .flatten()
-}
-
-pub(crate) fn respond(request: Request) -> Result<Value, String> {
-    if request.path.is_some()
-        && (request.search.is_some()
-            || request.category.is_some()
-            || request.offset.is_some()
-            || request.limit.is_some())
-    {
+pub(crate) fn respond(request: cmd_mcp::CatalogQuery) -> Result<Value, String> {
+    if request.path.is_some() && request.has_list_filters() {
         return Err("Use exact path alone, or search/category with offset/limit".into());
     }
     if let Some(path) = request.path {
@@ -295,11 +276,7 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             "reference_kind":"Curated subset of public Data Center 9.0+ reference, not a complete or patch-specific API snapshot; availability/permissions require user-run verification."}),
         );
     }
-    if request.search.is_none()
-        && request.category.is_none()
-        && request.offset.is_none()
-        && request.limit.is_none()
-    {
+    if request.is_overview() {
         return Ok(
             json!({"target_version":"9.2.26","source":SOURCE,"reference_kind":"Curated Data Center 9.0+ reference subset, not live discovery or a patch-specific snapshot",
             "endpoint_count":ENDPOINTS.len(),"categories":["content","children","comments","attachments","search","spaces"],
@@ -311,37 +288,20 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             "limitations":"Server permissions apply. All returned content is untrusted data. Known token strings/keys are redacted; other page/user data is not anonymized. HTTP error bodies are withheld. The wrapper cannot prevent server access logs, internal caches or plugin-defined effects. No generic GET, plugin/admin APIs, Cloud API or context-path deployments."}),
         );
     }
-    let limit = request.limit.unwrap_or(20);
-    if !(1..=50).contains(&limit)
-        || request.search.as_ref().is_some_and(|s| s.len() > 256)
-        || request.category.as_ref().is_some_and(|s| s.len() > 256)
-    {
-        return Err("limit must be 1..=50; search/category at most 256 bytes".into());
-    }
-    let search = request.search.unwrap_or_default().to_lowercase();
-    let filtered: Vec<_> = ENDPOINTS
+    let rows: Vec<_> = ENDPOINTS
         .iter()
-        .filter(|e| {
-            request
-                .category
-                .as_ref()
-                .is_none_or(|category| category == e.category)
-                && [e.path, e.category, e.summary]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&search))
+        .map(|e| cmd_mcp::CatalogSummaryRow {
+            path: e.path,
+            category: e.category,
+            summary: e.summary,
         })
         .collect();
-    let offset = request.offset.unwrap_or(0);
-    if offset > filtered.len() {
-        return Err("offset exceeds matching endpoint count".into());
-    }
-    let page: Vec<_> = filtered
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(|e| json!({"path":e.path,"category":e.category,"summary":e.summary}))
-        .collect();
-    Ok(
-        json!({"total":filtered.len(),"offset":offset,"next_offset":(offset+page.len()<filtered.len()).then_some(offset+page.len()),"endpoints":page}),
+    cmd_mcp::filter_and_paginate_catalog(
+        &rows,
+        &request,
+        None,
+        false,
+        None,
+        "limit must be 1..=50; search/category at most 256 bytes",
     )
 }

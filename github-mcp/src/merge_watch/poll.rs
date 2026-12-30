@@ -131,12 +131,12 @@ async fn poll_repository_watch(
         }
 
         let watch_id = snapshot.watch_id.clone();
-        let (seen_event_ids, candidate_limit, capacity_error) = entry.repository_scan_capacity();
+        let (candidate_limit, capacity_error) = entry.repository_scan_capacity();
         let query = scan_repository(
             &repo,
             &watch_id,
             entry.baseline,
-            seen_event_ids,
+            &entry,
             candidate_limit,
             capacity_error,
             timeout,
@@ -198,7 +198,7 @@ async fn scan_repository(
     repo: &RepoIdentity,
     watch_id: &str,
     baseline: DateTime<Utc>,
-    seen_event_ids: HashSet<String>,
+    entry: &WatchEntry,
     candidate_limit: usize,
     capacity_error: &'static str,
     timeout: Duration,
@@ -242,7 +242,7 @@ async fn scan_repository(
                 merge_commit: pull_request.merged.merge_commit.clone(),
             };
             let event_id = merge_event_id(&payload);
-            if seen_event_ids.contains(&event_id) || candidate_ids.contains(&event_id) {
+            if entry.delivery.contains_seen_key(&event_id) || candidate_ids.contains(&event_id) {
                 continue;
             }
             if candidate_limit == 0 {

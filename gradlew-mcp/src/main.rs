@@ -1,12 +1,11 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, parse_timeout_seconds, progress_reporter, run_cmd,
-    serialize_execution_for_mode, serve_http,
+    serialize_execution_for_mode, serve_mcp,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServiceExt, tool};
+use rmcp::{RoleServer, tool};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
@@ -177,26 +176,16 @@ async fn main() -> anyhow::Result<()> {
         daemon, online, build_cache, cli.timeout_seconds
     );
 
-    if let Some(bind_addr) = cli.bind {
-        serve_http(&bind_addr, "gradlew_mcp", move || {
-            Ok(GradlewServer {
-                tool_mode,
-                daemon,
-                online,
-                build_cache,
-                timeout,
-            })
-        })
-        .await?;
-    } else {
-        let gradlew_server = GradlewServer {
+    serve_mcp(
+        cli.bind,
+        "gradlew_mcp",
+        GradlewServer {
             tool_mode,
             daemon,
             online,
             build_cache,
             timeout,
-        };
-        gradlew_server.serve(stdio()).await?.waiting().await?;
-    }
-    Ok(())
+        },
+    )
+    .await
 }

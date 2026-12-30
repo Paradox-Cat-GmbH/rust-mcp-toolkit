@@ -251,11 +251,8 @@ struct AssignSelfArgs {
 #[derive(Parser)]
 #[command(about = "MCP wrapper for jira-cli; begin with args=['--help']")]
 struct Daemon {
-    #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
-    bind: Option<String>,
-    /// Tool interface: direct exposes the CLI command; codemode exposes typed JSON tools.
-    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
-    tool_mode: cmd_mcp::ToolMode,
+    #[command(flatten)]
+    transport: cmd_mcp::ServerTransportArgs,
     /// Poll interval for background JQL watches (1..=3600 seconds).
     #[arg(long, default_value_t = 60, value_parser = jql_watch::parse_poll_seconds)]
     jql_poll_seconds: u64,

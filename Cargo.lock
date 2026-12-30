@@ -26,6 +26,8 @@ dependencies = [
  "cmd-mcp",
  "rmcp",
  "serde_json",
+ "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -270,6 +272,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -348,6 +351,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -456,6 +460,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "reqwest",
  "rmcp",
  "schemars",
  "serde",
@@ -489,16 +494,13 @@ dependencies = [
  "anyhow",
  "clap",
  "cmd-mcp",
- "rcgen",
  "reqwest",
- "rmcp",
- "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
- "tokio-rustls",
 ]
 
 [[package]]
@@ -669,6 +671,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -800,16 +803,12 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "cmd-mcp",
- "rcgen",
  "reqwest",
- "rmcp",
- "schemars",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
- "tokio-rustls",
 ]
 
 [[package]]
@@ -864,6 +863,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -889,6 +889,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-support",
  "tokio",
  "tokio-util",
  "uuid",
@@ -907,6 +908,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -935,6 +937,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
  "tokio-util",
 ]
@@ -1277,7 +1280,6 @@ dependencies = [
  "cmd-mcp",
  "libc",
  "percent-encoding",
- "rcgen",
  "regex",
  "reqwest",
  "rmcp",
@@ -1286,8 +1288,8 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "url",
  "uuid",
@@ -1387,6 +1389,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -1407,15 +1410,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
 
 [[package]]
 name = "log"
@@ -1558,6 +1552,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -1566,29 +1561,6 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
 
 [[package]]
 name = "pastey"
@@ -1796,15 +1768,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "ref-cast"
 version = "1.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1921,8 +1884,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
 ]
 
@@ -2159,12 +2122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2355,16 +2312,14 @@ dependencies = [
  "anyhow",
  "clap",
  "cmd-mcp",
- "rcgen",
  "reqwest",
  "rmcp",
- "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
- "tokio-rustls",
  "url",
 ]
 
@@ -2384,6 +2339,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
  "uuid",
 ]
@@ -2475,6 +2431,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cmd-mcp",
+ "rcgen",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2549,7 +2521,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -2866,6 +2837,7 @@ dependencies = [
 name = "watch-support"
 version = "0.1.0"
 dependencies = [
+ "rmcp",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -3247,14 +3219,10 @@ dependencies = [
  "anyhow",
  "clap",
  "cmd-mcp",
- "rcgen",
  "reqwest",
- "rmcp",
- "schemars",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
+ "test-support",
  "tokio",
- "tokio-rustls",
 ]

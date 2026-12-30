@@ -1,17 +1,17 @@
 //! Isolated fake `opencode` executable for black-box MCP process tests.
 
-#[path = "../../../cmd-mcp/tests/support/linked_worktree.rs"]
-mod linked_worktree;
-
-use linked_worktree::LinkedWorktree;
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 use tempfile::TempDir;
+use test_support::{
+    git::LinkedWorktree,
+    process::{TreeEntry, snapshot_tree, write_executable_script},
+};
 use tokio::process::Command as TokioCommand;
 
 const FAKE_OPENCODE: &str = r#"#!/bin/sh
@@ -51,13 +51,6 @@ pub(crate) struct NativeCall {
     pub(crate) args: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FixtureEntry {
-    Directory,
-    File(Vec<u8>),
-    Symlink(PathBuf),
-}
-
 pub(crate) struct Harness {
     temp: TempDir,
     working_directory: PathBuf,
@@ -91,11 +84,7 @@ impl Harness {
         }
 
         if with_native {
-            let executable = native_directory.join("opencode");
-            fs::write(&executable, FAKE_OPENCODE).unwrap();
-            let mut permissions = fs::metadata(&executable).unwrap().permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&executable, permissions).unwrap();
+            write_executable_script(&native_directory.join("opencode"), FAKE_OPENCODE);
         }
         let native_log = root.join("native-calls.log");
 
@@ -123,7 +112,7 @@ impl Harness {
         self.temp.path().join("does-not-exist")
     }
 
-    pub(crate) fn snapshot_fixture(&self) -> Vec<(PathBuf, FixtureEntry)> {
+    pub(crate) fn snapshot_fixture(&self) -> BTreeMap<PathBuf, TreeEntry> {
         snapshot_tree(self.temp.path())
     }
 
@@ -258,47 +247,6 @@ impl Harness {
             self.empty_path.as_os_str().to_owned()
         }
     }
-}
-
-fn snapshot_tree(root: &Path) -> Vec<(PathBuf, FixtureEntry)> {
-    fn visit(
-        directory: &Path,
-        relative_directory: &Path,
-        entries: &mut Vec<(PathBuf, FixtureEntry)>,
-    ) {
-        let mut children = fs::read_dir(directory)
-            .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|error| panic!("read an entry under {}: {error}", directory.display()));
-        children.sort_by_key(|entry| entry.file_name());
-
-        for entry in children {
-            let path = entry.path();
-            let relative_path = relative_directory.join(entry.file_name());
-            let file_type = entry
-                .file_type()
-                .unwrap_or_else(|error| panic!("inspect {}: {error}", path.display()));
-            if file_type.is_dir() {
-                entries.push((relative_path.clone(), FixtureEntry::Directory));
-                visit(&path, &relative_path, entries);
-            } else if file_type.is_file() {
-                let contents = fs::read(&path)
-                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-                entries.push((relative_path, FixtureEntry::File(contents)));
-            } else if file_type.is_symlink() {
-                let target = fs::read_link(&path)
-                    .unwrap_or_else(|error| panic!("read link {}: {error}", path.display()));
-                entries.push((relative_path, FixtureEntry::Symlink(target)));
-            } else {
-                panic!("unexpected special entry in fixture: {}", path.display());
-            }
-        }
-    }
-
-    let mut entries = Vec::new();
-    visit(root, Path::new(""), &mut entries);
-    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-    entries
 }
 
 fn field_string(field: &[u8]) -> String {

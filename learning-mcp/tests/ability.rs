@@ -4,8 +4,7 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
-mod common;
-use common::*;
+use crate::common::*;
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
@@ -162,13 +161,7 @@ fn display_scoped_ability_and_preserve_review_history() {
     write(root.path(), "subjects/cs/topics/search.md", &detail);
     let invalid = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
     assert_eq!(invalid["valid"], false);
-    assert!(
-        invalid["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["rule"] == "ability.evidence")
-    );
+    assert!(has_rule(&invalid, "ability.evidence"));
     assert_eq!(invalid["changed_paths"], json!([]));
     latest["evidence"] = json!(["cs-correction"]);
     latest["rationale"] =
@@ -222,10 +215,7 @@ fn reject_unsupported_ability_ratings() {
         let root = checkout();
         seed(root.path());
         let mut client = Client::new(root.path());
-        assert_eq!(
-            client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}))["valid"],
-            true
-        );
+        assert_eq!(client.repair()["valid"], true);
         let mut plan = subject();
         let mut rating = review();
         let mut assessment = assessment();
@@ -296,31 +286,20 @@ fn reject_unsupported_ability_ratings() {
         write(root.path(), "subjects/cs/overview.md", &plan);
         write(root.path(), "subjects/cs/assessments/one.md", &assessment);
         write(root.path(), "subjects/cs/topics/search.md", &detail);
-        let snapshots: Vec<_> = source_paths(root.path())
-            .into_iter()
-            .chain([
-                root.path().join("subjects/README.md"),
-                root.path().join("subjects/cs/progress.md"),
-            ])
-            .map(|p| {
-                let b = fs::read(&p).unwrap();
-                (p, b)
-            })
-            .collect();
-        let invalid = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let snapshots = snapshot_files(
+            root.path(),
+            &["subjects/README.md", "subjects/cs/progress.md"],
+        );
+        let invalid = client.repair();
         assert_eq!(invalid["valid"], false, "{case}: {invalid}");
         assert_eq!(invalid["changed_paths"], json!([]));
         assert!(
-            invalid["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"].as_str().unwrap().starts_with("ability.")
-                    || ["field.empty", "format.schema"].contains(&i["rule"].as_str().unwrap())),
+            invalid["issues"].as_array().unwrap().iter().any(|i| {
+                let r = i["rule"].as_str().unwrap();
+                r.starts_with("ability.") || matches!(r, "field.empty" | "format.schema")
+            }),
             "{case}: {invalid}"
         );
-        for (path, bytes) in snapshots {
-            assert_eq!(fs::read(path).unwrap(), bytes);
-        }
+        assert_snapshot(&snapshots);
     }
 }

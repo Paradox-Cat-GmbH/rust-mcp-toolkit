@@ -7,14 +7,13 @@ use super::{
     resolve_parent_dir, resolve_request_root, validate_protected_names, validate_request_path,
 };
 use clap::Parser;
-use cmd_mcp::{COMMAND_TIMEOUT, parse_timeout_seconds, serve_http};
+use cmd_mcp::{COMMAND_TIMEOUT, parse_timeout_seconds, serve_mcp};
 use git_support::RepoIdentity;
 #[cfg(unix)]
 use git_support::normalize_allowed_repos;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServiceExt, tool, tool_router};
+use rmcp::{RoleServer, tool, tool_router};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -563,24 +562,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     if let Some(bind_addr) = &cli.bind {
         validate_bind_addr(bind_addr)?;
     }
-    match (cli.tool_mode, cli.bind) {
-        (cmd_mcp::ToolMode::Direct, Some(bind)) => {
-            serve_http(&bind, "rm_mcp", move || Ok(server.clone())).await?
-        }
-        (cmd_mcp::ToolMode::Codemode, Some(bind)) => {
-            serve_http(&bind, "rm_mcp", move || Ok(CodemodeServer(server.clone()))).await?
-        }
-        (cmd_mcp::ToolMode::Direct, None) => {
-            server.serve(stdio()).await?.waiting().await?;
-        }
-        (cmd_mcp::ToolMode::Codemode, None) => {
-            CodemodeServer(server)
-                .serve(stdio())
-                .await?
-                .waiting()
-                .await?;
-        }
+    match cli.tool_mode {
+        cmd_mcp::ToolMode::Direct => serve_mcp(cli.bind, "rm_mcp", server).await,
+        cmd_mcp::ToolMode::Codemode => serve_mcp(cli.bind, "rm_mcp", CodemodeServer(server)).await,
     }
-
-    Ok(())
 }

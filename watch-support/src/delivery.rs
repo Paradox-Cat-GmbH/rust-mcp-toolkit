@@ -50,12 +50,6 @@ pub struct DeliveryStats {
     pub seen: usize,
 }
 
-pub struct DeliveryCapacity {
-    pub seen_keys: HashSet<String>,
-    pub pending_remaining: usize,
-    pub seen_remaining: usize,
-}
-
 pub struct WatchLease {
     buffer: WatchBuffer,
     cancellation: CancellationToken,
@@ -89,13 +83,16 @@ impl WatchBuffer {
         }
     }
 
-    pub fn capacity(&self) -> DeliveryCapacity {
+    pub fn contains_seen_key(&self, key: &str) -> bool {
+        self.lock_state().seen_keys.contains(key)
+    }
+
+    pub fn remaining_capacity(&self) -> (usize, usize) {
         let state = self.lock_state();
-        DeliveryCapacity {
-            seen_keys: state.seen_keys.clone(),
-            pending_remaining: MAX_PENDING_EVENTS.saturating_sub(state.pending.len()),
-            seen_remaining: MAX_SEEN_KEYS.saturating_sub(state.seen_keys.len()),
-        }
+        (
+            MAX_PENDING_EVENTS.saturating_sub(state.pending.len()),
+            MAX_SEEN_KEYS.saturating_sub(state.seen_keys.len()),
+        )
     }
 
     pub fn enqueue(&self, key: impl Into<String>, event: PendingEvent) -> Option<EnqueueReport> {
