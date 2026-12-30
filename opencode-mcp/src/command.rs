@@ -6,6 +6,14 @@ use tokio::process::Command;
 const MAX_ARGUMENTS: usize = 128;
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 
+fn codemode_cwd_schema() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": MAX_ARGUMENT_BYTES,
+        "description": "Exact worktree directory returned by herdr-mcp; canonicalized and used for child current_dir and PWD."
+    })
+}
+
 const ROOT_HELP: &str = "OpenCode command tool (read-only native CLI session wrapper)\n\nAllowed arguments:\n  --help\n  session list [--format json] [--max-count POSITIVE_INTEGER]\n  session export ID [--sanitize]\n\n`session list` and `session export` are the only native commands; both are read-only.\n\nWorkers are launched through herdr-mcp, not this server: herdr_command `worktree create` (omit --path) returns the worktree directory and root pane ID; `pane opencode --pane ROOT_PANE_ID --prompt TASK` optionally accepts `--launcher LAUNCHER` (default `opencode`, or `opencode-` plus a nonempty ASCII suffix matching `[A-Za-z0-9_-]+`) and `--agent NAME` (`[A-Za-z0-9_-]+`, including a leading `-`; use `--agent=-NAME`). The options may be combined; without `--agent`, OpenCode uses its default agent. The name restriction is not executable trust: trust the target host pane's PATH executable. The worker starts and returns immediately. Inspect it here with `session list` or `session export`, using cwd set to the returned worktree directory.\n\nEach args item is passed literally to the native `opencode` executable from PATH; no shell is used. The native CLI inherits the server environment and its own default OpenCode service/config context. The deployment must make `opencode` available with the intended environment and backend context.\n\nNative output is returned as a complete bounded command result. Session export is not filtered to a tail. The wrapper never retries a failed or timed-out command.";
 const SESSION_HELP: &str = "Allowed session commands:\n  session list [--format json] [--max-count POSITIVE_INTEGER]\n  session export ID [--sanitize]\n\nListing and export use the native OpenCode CLI in its default service context. Export returns the native full export, subject only to the shared bounded command-output response.";
 const SESSION_LIST_HELP: &str = "Usage: session list [--format json] [--max-count POSITIVE_INTEGER]\n\nAllowed options (separate full flags only):\n  --format json\n  --max-count POSITIVE_INTEGER\n\nNo list filters, cursors, or implicit options are added.";
@@ -88,11 +96,7 @@ impl OpenCodeCommands {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "cwd": {
-                            "type": "string",
-                            "maxLength": MAX_ARGUMENT_BYTES,
-                            "description": "Exact worktree directory returned by herdr-mcp; canonicalized and used for child current_dir and PWD."
-                        },
+                        "cwd": codemode_cwd_schema(),
                         "format": {
                             "type": "string",
                             "enum": ["json"],
@@ -118,11 +122,7 @@ impl OpenCodeCommands {
                             "maxLength": MAX_ARGUMENT_BYTES,
                             "description": "Nonempty, non-option native OpenCode session ID."
                         },
-                        "cwd": {
-                            "type": "string",
-                            "maxLength": MAX_ARGUMENT_BYTES,
-                            "description": "Exact worktree directory returned by herdr-mcp; canonicalized and used for child current_dir and PWD."
-                        },
+                        "cwd": codemode_cwd_schema(),
                         "sanitize": {
                             "type": "boolean",
                             "description": "Pass --sanitize to the native export command when true."

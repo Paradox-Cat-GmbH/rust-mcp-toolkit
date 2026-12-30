@@ -53,25 +53,25 @@ rather than silently ignored. Non-Unix builds fail closed.
 - **WHEN** a request supplies a `cwd` and names a path
 - **THEN** the path resolves only beneath the canonicalized request cwd opened as that request's root handle, regardless of the process cwd
 - **Implementation:** [`resolve_request_root`](../../rm-mcp/src/rm/sandbox.rs), [`perform_remove_async`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-001-b) The request cwd is accepted
 - **WHEN** a request JSON carries `"cwd": "/some/path"`
 - **THEN** deserialization succeeds and the removal runs against the canonicalized `/some/path` root
 - **Implementation:** [`RemoveRequest`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_accepts_request_cwd_field`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_accepts_request_cwd_field`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-001-c) Missing cwd uses the process working directory
 - **WHEN** a request omits the `cwd` field
 - **THEN** the removal runs against the process current working directory as the root
 - **Implementation:** [`resolve_effective_directory`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_rm_mcp_uses_linked_startup_worktree_when_cwd_is_omitted`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_uses_linked_startup_worktree_when_cwd_is_omitted`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-001-d) Invalid cwd is rejected before any removal
 - **WHEN** a request supplies a `cwd` that does not resolve through the filesystem
 - **THEN** the result is the `Invalid cwd <path>: <error>` error and no removal is attempted
 - **Implementation:** [`resolve_effective_directory`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-001-e) Non-Unix builds fail closed
 - **WHEN** the server is built or started on a non-Unix platform
@@ -83,7 +83,7 @@ rather than silently ignored. Non-Unix builds fail closed.
 - **WHEN** a `remove_path` request includes an unknown field other than `cwd`, such as `sandbox`
 - **THEN** request deserialization rejects that field rather than silently ignoring it
 - **Implementation:** [`RemoveRequest`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_accepts_request_cwd_field`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_accepts_request_cwd_field`](../../rm-mcp/tests/integration/e2e.rs)
 
 ### Requirement: RMMCP-002 Mandatory two-phase approvals with bounded issuance
 Real removal SHALL require a prior successful dry run. Phase one calls with
@@ -104,19 +104,19 @@ it was issued for, even if the directory at that path is later replaced.
 - **WHEN** `remove_path(cwd="/repo", path="file.txt", recursive=false, dry_run=true)` succeeds
 - **THEN** the response is `success: true` with `action: "would_remove"`, a `request_id`, `request_expires_in_seconds: 300`, and the file still exists
 - **Implementation:** [`approve_removal`](../../rm-mcp/src/rm/server.rs#L288), [`ApprovalStore::issue`](../../rm-mcp/src/rm/approval.rs#L68)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-002-b) Matching execute consumes the token and removes the target
 - **WHEN** the same path and `recursive` value are repeated with `dry_run=false` and the returned `request_id`
 - **THEN** the response is `success: true` with `action: "removed"` and the target is gone
 - **Implementation:** [`perform_remove_with_root`](../../rm-mcp/src/rm/server.rs#L254), [`ApprovalStore::consume`](../../rm-mcp/src/rm/approval.rs#L150), [`execute_removal`](../../rm-mcp/src/rm/server.rs#L340)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-002-c) Token replay is rejected
 - **WHEN** the same `request_id` is used for a second execute
 - **THEN** the removal is rejected with `missing or expired removal approval; perform a fresh dry run first`
 - **Implementation:** [`ApprovalStore::consume`](../../rm-mcp/src/rm/approval.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-002-d) Path or recursive mismatch does not consume the token
 - **WHEN** an execute supplies a valid token with a different path or a different `recursive` value
@@ -128,7 +128,7 @@ it was issued for, even if the directory at that path is later replaced.
 - **WHEN** an execute supplies a valid token with the same path and `recursive` value but a different canonical `cwd`
 - **THEN** the removal is rejected with a root-mismatch error and the original token remains usable
 - **Implementation:** [`ApprovalStore::consume`](../../rm-mcp/src/rm/approval.rs)
-- **Tests:** [`real_rm_mcp_authorizes_registered_linked_worktree`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_authorizes_registered_linked_worktree`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-002-f) Dry run rejects a supplied request_id
 - **WHEN** `dry_run=true` with a `request_id` present
@@ -206,7 +206,7 @@ component appears anywhere in the subtree.
 - **WHEN** a request names `.git` (or `.GIT`, or any case variant) or a configured `--protect` name
 - **THEN** the removal is rejected with `path contains protected component` and the entry survives
 - **Implementation:** [`validate_request_path`](../../rm-mcp/src/rm/sandbox.rs)
-- **Tests:** [`real_rm_mcp_rejects_case_insensitive_protected_names`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_case_insensitive_protected_names`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-004-b) A protected descendant appearing before execute blocks removal
 - **WHEN** a recursive dry run approves `tree`, and a `.git` directory is then created inside `tree` before the execute
@@ -233,7 +233,7 @@ issue an approval for a target whose removal cannot be verified to succeed
 - **WHEN** `remove_path(path="file.txt", recursive=false)` completes both phases
 - **THEN** the file is unlinked and the response echoes the normalized relative path `file.txt`
 - **Implementation:** [`perform_remove_with_root`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-005-b) A non-empty directory without recursion is refused
 - **WHEN** a non-recursive request targets a non-empty directory
@@ -257,7 +257,7 @@ issue an approval for a target whose removal cannot be verified to succeed
 - **WHEN** a dry run succeeds for an existing target
 - **THEN** the target still exists afterwards
 - **Implementation:** [`perform_remove_with_root`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-005-f) Uninspectable targets are not approved
 - **WHEN** a dry run targets a directory that cannot be opened for inspection (for example mode 000)
@@ -407,7 +407,7 @@ mismatch without rendering the configured identity.
 - **WHEN** the request cwd is a primary repository whose pinned origin is `https://github.com/example/repo.git` and `--allow-repo example/repo` is configured
 - **THEN** the request runs from that root
 - **Implementation:** [`authorize_request_repository`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-b) Any one of the repeatable values can authorize
 - **WHEN** two `--allow-repo` values are configured and only the second matches the pinned origin
@@ -419,19 +419,19 @@ mismatch without rendering the configured identity.
 - **WHEN** the pinned origin does not match any allowed identity
 - **THEN** the request fails with `configured origin identity does not match any --allow-repo value` without rendering the configured identity
 - **Implementation:** [`authorize_request_repository`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/e2e.rs), [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/integration/e2e.rs), [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-d) Plain and repository-subdirectory request roots fail closed
 - **WHEN** the request root is a plain directory or a repository subdirectory while `--allow-repo` is configured
 - **THEN** the request fails with the no-readable-.git-entry error
 - **Implementation:** [`capture_request_repository_chain`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-e) Global configuration cannot supply or replace an origin
 - **WHEN** global configuration supplies an origin for a repository without one or supplies a different origin for a repository with one
 - **THEN** the request fails with the no-configured-URL error in the first case and the repository's own origin authorizes the second case
 - **Implementation:** [`read_pinned_common_config_origin_values`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_global_config_cannot_supply_or_replace_origin`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_global_config_cannot_supply_or_replace_origin`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-f) Hostless origins cannot be authorized by a shorthand
 - **WHEN** the pinned origin is the hostless path `owner/repo` and the allow list contains the `owner/repo` shorthand
@@ -449,61 +449,61 @@ mismatch without rendering the configured identity.
 - **WHEN** the repository's own config uses `include.path` to supply an origin
 - **THEN** the pinned read returns no origin (`--no-includes`) and the request fails closed
 - **Implementation:** [`read_pinned_common_config_origin_values`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_ignores_local_config_include_expansion_for_origin`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_ignores_local_config_include_expansion_for_origin`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-i) Legacy mode removes from a plain directory
 - **WHEN** no `--allow-repo` is supplied and the request root is a plain (non-Git) directory
 - **THEN** the request runs and the named file is removed
 - **Implementation:** [`perform_remove_async`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_legacy_mode_requires_no_git`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_legacy_mode_requires_no_git`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-j) Matching registered linked checkout authorizes an ordinary-file removal
 - **WHEN** the request cwd is a registered linked-worktree root whose `.git` file, administrative directory, common-directory registration, and backlink identify one repository with an origin matching `--allow-repo`
 - **THEN** a successful dry run and matching execute remove an ordinary file while the linked-worktree metadata and common config remain in place
 - **Implementation:** [`capture_linked_worktree_common_dir`](../../rm-mcp/src/rm/repository.rs), [`authorize_request_repository`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_authorizes_registered_linked_worktree`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_authorizes_registered_linked_worktree`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-k) Linked checkout origin mismatch fails the request closed
 - **WHEN** a registered linked-worktree root refers to a common repository whose origin does not match any configured `--allow-repo` value
 - **THEN** the request fails with the origin-mismatch error and the target remains
 - **Implementation:** [`authorize_pinned_repository_chain`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-l) Malformed or unregistered linked-worktree metadata fails closed
 - **WHEN** a linked-worktree root has a malformed `.git` gitfile or points to an administrative directory absent from the common repository's `worktrees` registry
 - **THEN** authorization fails closed and the target remains
 - **Implementation:** [`parse_gitfile_admin_path`](../../rm-mcp/src/rm/repository.rs), [`verify_registered_worktree_admin`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-m) Foreign or repointed linked-worktree metadata fails closed
 - **WHEN** a linked-worktree root points to another worktree's registered administrative directory or presents a hardlink to that worktree's `.git` file in a different directory, even when the common origin is allowed
 - **THEN** authorization rejects the request unless the backlink's opened parent is the pinned request root, its leaf is exactly `.git`, and its opened file matches the pinned `.git` entry; the target remains
 - **Implementation:** [`capture_linked_worktree_common_dir`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-n) Symlinked linked-worktree metadata fails closed
 - **WHEN** the linked-worktree `.git` gitfile points through a symlink to an administrative directory
 - **THEN** no symlink is followed, authorization fails closed, and the target remains
 - **Implementation:** [`open_metadata_directory_path`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_mismatched_and_forged_linked_worktrees`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-o) Malformed or ambiguous origins fail without disclosure
 - **WHEN** the configured origin URL is malformed or more than one origin URL is configured
 - **THEN** authorization fails before dry-run approval; the diagnostic reports the failure reason and, for multiple URLs, only their count, without exposing any configured URL value or component
 - **Implementation:** [`authorize_pinned_repository_chain`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-p) Repository configs at or below 128 KiB authorize
 - **WHEN** the pinned common `config` is exactly 73,307 bytes or 131,072 bytes, with harmless comment padding and one matching origin
 - **THEN** a request from its registered linked-worktree root succeeds in dry-run and returns a one-time token while leaving the target intact
 - **Implementation:** [`read_pinned_common_config_origin_values`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_bounds_pinned_repository_config_reads`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_bounds_pinned_repository_config_reads`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-009-q) Repository config above 128 KiB fails closed
 - **WHEN** the pinned common `config` is exactly 131,073 bytes
 - **THEN** the request fails with the bounded-read error before issuing a token and leaves the target intact
 - **Implementation:** [`read_pinned_common_config_origin_values`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_bounds_pinned_repository_config_reads`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_bounds_pinned_repository_config_reads`](../../rm-mcp/tests/integration/e2e.rs)
 
 ### Requirement: RMMCP-010 Git subprocess environment sanitization
 The single git subprocess spawned by the allow-repo gate (the origin parse)
@@ -520,13 +520,13 @@ git invocation path can bypass it.
 - **WHEN** the inherited environment contains a `GIT_DIR` pointing to a decoy repository
 - **THEN** the gate still authorizes the requested repository and removal succeeds
 - **Implementation:** [`git_command`](../../rm-mcp/src/rm/repository.rs), [`is_git_environment_override`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_ignores_inherited_git_dir_override`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_ignores_inherited_git_dir_override`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-010-b) Dynamic GIT_CONFIG overrides cannot inject gate configuration
 - **WHEN** the inherited environment contains `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`, and a decoy origin or `core.bare` value
 - **THEN** the gate still authorizes the requested repository and removal succeeds
 - **Implementation:** [`git_command`](../../rm-mcp/src/rm/repository.rs), [`is_git_environment_override`](../../rm-mcp/src/rm/repository.rs)
-- **Tests:** [`real_rm_mcp_ignores_inherited_git_config_overrides`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_ignores_inherited_git_config_overrides`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-010-c) Non-Git environment is retained
 - **WHEN** the inherited environment contains `PATH`, `HOME`, `LANG`, or `TMPDIR`
@@ -564,22 +564,22 @@ its finite response ceiling.
 - **WHEN** a dry run succeeds
 - **THEN** the YAML contains `action: "would_remove"`, the normalized `path`, a `request_id`, and both expiry metadata fields
 - **Implementation:** [`RemoveResponse::approved`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-012-b) Execute success returns the normalized path
 - **WHEN** an execute succeeds
 - **THEN** the YAML contains `action: "removed"`, `dry_run: false`, `path` set to the normalized relative path, and null approval fields
 - **Implementation:** [`RemoveResponse::ok`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-012-c) Errors carry the structured shape
 - **WHEN** any validation or filesystem error occurs
 - **THEN** the YAML has `success: false`, `action: "error"`, the matching `dry_run` value, and the error text in `error`
 - **Implementation:** [`RemoveResponse::err`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (RMMCP-012-d) Readable removal responses
 - **WHEN** a client receives an approved dry run, successful execute or validation error
 - **THEN** its YAML fields occupy physical lines without a JSON wrapper, preserving approval, path and error values
 - **Implementation:** [`serialize_response`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)

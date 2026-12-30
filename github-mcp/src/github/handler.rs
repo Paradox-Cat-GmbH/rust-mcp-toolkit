@@ -236,10 +236,12 @@ impl GitHubServer {
         {
             return Err("attachments require issue create or pr create/edit with --body".into());
         }
-        let hash = Sha256::digest(args[1].as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let mut hash = String::with_capacity(64);
+        for byte in Sha256::digest(args[1].as_bytes()) {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            hash.push(char::from(HEX[usize::from(byte >> 4)]));
+            hash.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
         let line = args.get(2).map_or_else(String::new, |line| {
             format!("{}{}", &line[..1], line[1..].parse::<u64>().unwrap())
         });

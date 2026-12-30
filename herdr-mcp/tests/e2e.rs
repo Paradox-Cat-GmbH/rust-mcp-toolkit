@@ -5,34 +5,31 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
-use rmcp as mcp_sdk;
-#[path = "../../cmd-mcp/tests/support/mcp_sdk.rs"]
-mod mcp_client;
-use serde::Serialize;
-use serde_json::{Value, json};
-#[path = "../../cmd-mcp/tests/support/linked_worktree.rs"]
-mod linked_worktree;
-use linked_worktree::LinkedWorktree;
 use rmcp::{
     model::CallToolRequestParams,
     service::{RoleClient, RunningService, ServiceError},
 };
+use serde::Serialize;
+use serde_json::{Value, json};
 use std::{
     fs,
     net::{SocketAddr, TcpListener},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tempfile::TempDir;
+use test_support::{
+    git::LinkedWorktree,
+    mcp::{
+        HTTP_PROTOCOL_VERSION, http_mcp_message, initialize_http_mcp, post_http_mcp, raw_http_post,
+    },
+};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStderr, Command},
 };
 
-const HTTP_PROTOCOL_VERSION: &str = "2025-11-25";
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const REJECTED_LAUNCHER: &str = "reserved-launcher";
 const VALID_LAUNCHERS: &[&str] = &["opencode", "opencode-Az09_-x", "opencode-_", "opencode--"];
@@ -78,7 +75,7 @@ impl Fixture {
         let log = root.join("herdr.log");
         let native_cwd_log = root.join("native-cwd.log");
         let fake = bin.join("herdr");
-        fs::write(
+        test_support::process::write_executable_script(
             &fake,
             r##"#!/bin/sh
 printf '%s\n' "$(pwd -P)" >> "$HERDR_TEST_CWD_LOG"
@@ -120,22 +117,18 @@ printf 'stderr: fixture diagnostic λ\n' >&2
 if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then exit 7; fi
 exit 0
 "##,
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let opencode_bin = root.join("opencode-bin");
         fs::create_dir_all(&opencode_bin).unwrap();
         for launcher in VALID_LAUNCHERS.iter().copied().chain([REJECTED_LAUNCHER]) {
             let fake_opencode = opencode_bin.join(launcher);
-            fs::write(
+            test_support::process::write_executable_script(
                 &fake_opencode,
                 r##"#!/bin/sh
 printf '%s\n' '---LAUNCH---' "${0##*/}" "$@" >> "$HERDR_TEST_OPENCODE_LOG"
 if [ "$1" = "mini" ]; then exit 23; fi
 "##,
-            )
-            .unwrap();
-            fs::set_permissions(&fake_opencode, fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         let opencode_log = root.join("opencode-argv.log");
         Self {
@@ -203,52 +196,10 @@ if [ "$1" = "mini" ]; then exit 23; fi
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum WorktreeTreeEntry {
-    Directory,
-    File(Vec<u8>),
-    Symlink(PathBuf),
-}
-
-fn snapshot_worktree_tree(root: &Path) -> Vec<(PathBuf, WorktreeTreeEntry)> {
-    fn visit(
-        directory: &Path,
-        relative_directory: &Path,
-        entries: &mut Vec<(PathBuf, WorktreeTreeEntry)>,
-    ) {
-        let mut children = fs::read_dir(directory)
-            .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|error| panic!("read an entry under {}: {error}", directory.display()));
-        children.sort_by_key(|entry| entry.file_name());
-
-        for entry in children {
-            let path = entry.path();
-            let relative_path = relative_directory.join(entry.file_name());
-            let file_type = entry
-                .file_type()
-                .unwrap_or_else(|error| panic!("inspect {}: {error}", path.display()));
-            if file_type.is_dir() {
-                entries.push((relative_path.clone(), WorktreeTreeEntry::Directory));
-                visit(&path, &relative_path, entries);
-            } else if file_type.is_file() {
-                let contents = fs::read(&path)
-                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-                entries.push((relative_path, WorktreeTreeEntry::File(contents)));
-            } else if file_type.is_symlink() {
-                let target = fs::read_link(&path)
-                    .unwrap_or_else(|error| panic!("read link {}: {error}", path.display()));
-                entries.push((relative_path, WorktreeTreeEntry::Symlink(target)));
-            } else {
-                panic!("unexpected special entry in .worktrees: {}", path.display());
-            }
-        }
-    }
-
-    let mut entries = Vec::new();
-    visit(root, Path::new(""), &mut entries);
-    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-    entries
+fn snapshot_worktree_tree(
+    root: &Path,
+) -> std::collections::BTreeMap<PathBuf, test_support::process::TreeEntry> {
+    test_support::process::snapshot_tree(root)
 }
 
 async fn start_stdio(mut command: Command) -> StdioClient {
@@ -256,7 +207,7 @@ async fn start_stdio(mut command: Command) -> StdioClient {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    tokio::time::timeout(MCP_REQUEST_TIMEOUT, mcp_client::stdio(command, ()))
+    tokio::time::timeout(MCP_REQUEST_TIMEOUT, test_support::mcp::spawn_stdio(command))
         .await
         .expect("MCP initialization timeout")
         .expect("start SDK client for production Herdr server")
@@ -282,17 +233,6 @@ async fn list_tools(client: &StdioClient) -> Value {
     response_value(result)
 }
 
-fn with_metadata_version(mut params: Value, protocol_version: &str) -> Value {
-    params.as_object_mut().unwrap().insert(
-        "_meta".into(),
-        json!({
-            "io.modelcontextprotocol/protocolVersion": protocol_version,
-            "io.modelcontextprotocol/clientCapabilities": {}
-        }),
-    );
-    params
-}
-
 async fn call_request(
     client: &mut StdioClient,
     name: &'static str,
@@ -312,6 +252,40 @@ async fn call_request(
 
 async fn call(client: &mut StdioClient, args: Vec<String>) -> Value {
     call_request(client, "herdr_command", Some(json!({"args":args}))).await
+}
+
+async fn call_args(client: &mut StdioClient, args: &[&str]) -> Value {
+    call(client, owned_args(args)).await
+}
+
+async fn assert_rejected_args<'a, S: AsRef<[&'a str]>>(client: &mut StdioClient, cases: &[S]) {
+    for args in cases {
+        let args = args.as_ref();
+        let response = call_args(client, args).await;
+        assert!(is_tool_error(&response), "accepted {args:?}: {response}");
+    }
+}
+
+fn assert_contains_all(haystack: &str, expected: &[&str]) {
+    for fragment in expected {
+        assert!(
+            haystack.contains(fragment),
+            "missing {fragment:?}: {haystack}"
+        );
+    }
+}
+
+async fn stop_server(mut server: Child) {
+    server.start_kill().expect("stop HTTP server");
+    server.wait().await.expect("wait for HTTP server");
+}
+
+async fn assert_help(client: &mut StdioClient, args: &[&str], expected: &[&str]) -> String {
+    let response = call_args(client, args).await;
+    assert!(!is_tool_error(&response), "{response}");
+    let text = response_text(&response);
+    assert_contains_all(&text, expected);
+    text
 }
 
 async fn start_http_server(
@@ -357,166 +331,51 @@ async fn start_http_server(
     )
 }
 
-fn http_mcp_message(method: &str, id: Option<u64>, params: Value) -> Value {
-    let mut message = json!({"jsonrpc":"2.0","method":method,"params":with_metadata_version(params, HTTP_PROTOCOL_VERSION)});
-    if let Some(id) = id {
-        message["id"] = json!(id);
-    }
-    message
-}
-
-async fn http_mcp_post(
-    client: &reqwest::Client,
-    endpoint: &str,
-    session_id: Option<&str>,
-    message: Value,
-) -> reqwest::Response {
-    http_mcp_post_with_headers(client, endpoint, session_id, message, None, None).await
-}
-
-async fn http_mcp_post_with_headers(
-    client: &reqwest::Client,
-    endpoint: &str,
-    session_id: Option<&str>,
-    message: Value,
-    host: Option<&str>,
-    origin: Option<&str>,
-) -> reqwest::Response {
-    let mut request = client.post(endpoint).header(
-        reqwest::header::ACCEPT,
-        "application/json, text/event-stream",
-    );
-    if let Some(session_id) = session_id {
-        request = request
-            .header("Mcp-Session-Id", session_id)
-            .header("MCP-Protocol-Version", HTTP_PROTOCOL_VERSION);
-    }
-    let mut request = request
-        .json(&message)
-        .build()
-        .expect("build Streamable HTTP MCP request");
-    if let Some(host) = host {
-        request.headers_mut().insert(
-            reqwest::header::HOST,
-            reqwest::header::HeaderValue::from_str(host).expect("valid Host header value"),
-        );
-    }
-    if let Some(origin) = origin {
-        request.headers_mut().insert(
-            reqwest::header::ORIGIN,
-            reqwest::header::HeaderValue::from_str(origin).expect("valid Origin header value"),
-        );
-    }
-    client
-        .execute(request)
-        .await
-        .expect("POST Streamable HTTP MCP request")
-}
-
 async fn http_mcp_response(response: reqwest::Response) -> Value {
-    let body = response
-        .text()
-        .await
-        .expect("read Streamable HTTP response");
-    let json = body
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("data:")
-                .map(str::trim)
-                .filter(|data| !data.is_empty())
-        })
-        .unwrap_or(&body);
-    serde_json::from_str(json)
-        .unwrap_or_else(|error| panic!("invalid MCP HTTP JSON response: {error}; body: {body}"))
+    test_support::mcp::http_response_json(response, Duration::from_secs(5)).await
 }
 
-async fn initialize_http_mcp(client: &reqwest::Client, endpoint: &str) -> String {
-    initialize_http_mcp_with_headers(client, endpoint, None, None).await
+struct HttpSession {
+    client: reqwest::Client,
+    endpoint: String,
+    id: String,
 }
 
-async fn initialize_http_mcp_with_headers(
-    client: &reqwest::Client,
-    endpoint: &str,
-    host: Option<&str>,
-    origin: Option<&str>,
-) -> String {
-    let initialized = http_mcp_post_with_headers(
-        client,
-        endpoint,
-        None,
-        http_mcp_message(
-            "initialize",
-            Some(1),
-            json!({
-                "protocolVersion":HTTP_PROTOCOL_VERSION,
-                "capabilities":{},
-                "clientInfo":{"name":"herdr-http-e2e","version":"1"}
-            }),
-        ),
-        host,
-        origin,
-    )
-    .await;
-    assert_eq!(initialized.status(), reqwest::StatusCode::OK);
-    let session_id = initialized
-        .headers()
-        .get("Mcp-Session-Id")
-        .expect("MCP session ID")
-        .to_str()
-        .expect("session ID header value")
-        .to_owned();
-    let initialized = http_mcp_response(initialized).await;
-    assert!(initialized.get("error").is_none(), "{initialized}");
-    assert_eq!(
-        initialized["result"]["protocolVersion"],
-        HTTP_PROTOCOL_VERSION
-    );
-    session_id
-}
-
-async fn raw_http_post(
-    address: SocketAddr,
-    session_id: Option<&str>,
-    hosts: &[&str],
-    message: Value,
-) -> (reqwest::StatusCode, String) {
-    let body = message.to_string();
-    let mut request = String::from("POST /mcp HTTP/1.1\r\n");
-    for host in hosts {
-        request.push_str(&format!("Host: {host}\r\n"));
+impl HttpSession {
+    async fn new(endpoint: String) -> Self {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("build loopback HTTP client");
+        let id = initialize_http_mcp(&client, &endpoint, "herdr-http-e2e", None, None).await;
+        let session = Self {
+            client,
+            endpoint,
+            id,
+        };
+        let notification = session
+            .post("notifications/initialized", None, json!({}))
+            .await;
+        assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
+        session
     }
-    request.push_str("Accept: application/json, text/event-stream\r\n");
-    request.push_str("Content-Type: application/json\r\n");
-    if let Some(session_id) = session_id {
-        request.push_str(&format!(
-            "Mcp-Session-Id: {session_id}\r\nMCP-Protocol-Version: {HTTP_PROTOCOL_VERSION}\r\n"
-        ));
+
+    async fn post(&self, method: &str, id: Option<u64>, params: Value) -> reqwest::Response {
+        post_http_mcp(
+            &self.client,
+            &self.endpoint,
+            Some(&self.id),
+            http_mcp_message(method, id, params),
+            None,
+            None,
+        )
+        .await
     }
-    request.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    ));
-    let mut stream = TcpStream::connect(address)
-        .await
-        .unwrap_or_else(|error| panic!("connect to production Herdr HTTP server: {error}"));
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .expect("write raw HTTP request");
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
-        .await
-        .expect("read raw HTTP response timeout")
-        .expect("read raw HTTP response");
-    let response = String::from_utf8_lossy(&response).into_owned();
-    let status = response
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|status| status.parse::<u16>().ok())
-        .and_then(|status| reqwest::StatusCode::from_u16(status).ok())
-        .unwrap_or_else(|| panic!("invalid raw HTTP response: {response:?}"));
-    (status, response)
+
+    async fn response(&self, method: &str, id: u64, params: Value) -> Value {
+        http_mcp_response(self.post(method, Some(id), params).await).await
+    }
 }
 
 fn raw_http_header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
@@ -532,44 +391,21 @@ async fn http_smoke(
     args: &[&str],
     assert_read_only_mutation_gate: bool,
 ) -> SocketAddr {
-    let (mut server, address, endpoint, _diagnostics) = start_http_server(fixture, args).await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .expect("build loopback HTTP client");
-    let session_id = initialize_http_mcp(&client, &endpoint).await;
-    let notification = http_mcp_post(
-        &client,
-        &endpoint,
-        Some(&session_id),
-        http_mcp_message("notifications/initialized", None, json!({})),
-    )
-    .await;
-    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
-    let listing = http_mcp_post(
-        &client,
-        &endpoint,
-        Some(&session_id),
-        http_mcp_message("tools/list", Some(2), json!({})),
-    )
-    .await;
+    let (server, address, endpoint, _diagnostics) = start_http_server(fixture, args).await;
+    let session = HttpSession::new(endpoint).await;
+    let listing = session.post("tools/list", Some(2), json!({})).await;
     assert_eq!(listing.status(), reqwest::StatusCode::OK);
     let listing = http_mcp_response(listing).await;
     assert_eq!(listing["result"]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(listing["result"]["tools"][0]["name"], "herdr_command");
 
-    let called = http_mcp_post(
-        &client,
-        &endpoint,
-        Some(&session_id),
-        http_mcp_message(
+    let called = session
+        .post(
             "tools/call",
             Some(3),
             json!({"name":"herdr_command","arguments":{"args":["workspace","list"]}}),
-        ),
-    )
-    .await;
+        )
+        .await;
     assert_eq!(called.status(), reqwest::StatusCode::OK);
     let called = http_mcp_response(called).await;
     assert!(!is_tool_error(&called), "{}", response_text(&called));
@@ -579,64 +415,26 @@ async fn http_smoke(
     assert!(text.contains("stderr: fixture diagnostic λ"));
 
     if assert_read_only_mutation_gate {
-        let rejected = http_mcp_post(
-            &client,
-            &endpoint,
-            Some(&session_id),
-            http_mcp_message(
-                "tools/call",
-                Some(4),
-                json!({
-                    "name":"herdr_command",
-                    "arguments":{"args":[
-                        "worktree", "create", "--workspace", "workspace-one", "--branch", "feature/no-write"
-                    ]}
-                }),
-            ),
-        )
-        .await;
+        let rejected = session.post("tools/call", Some(4), json!({
+            "name":"herdr_command",
+            "arguments":{"args":["worktree", "create", "--workspace", "workspace-one", "--branch", "feature/no-write"]}
+        })).await;
         assert_eq!(rejected.status(), reqwest::StatusCode::OK);
         let rejected = http_mcp_response(rejected).await;
         assert!(is_tool_error(&rejected), "{}", response_text(&rejected));
         assert!(response_text(&rejected).contains("--write"));
     }
 
-    server.start_kill().expect("stop HTTP server");
-    server.wait().await.expect("wait for HTTP server");
+    stop_server(server).await;
     address
 }
 
 async fn codemode_http_smoke(fixture: &Fixture) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let bind = address.to_string();
-    let (mut server, _, endpoint, _diagnostics) =
+    let bind = test_support::mcp::free_loopback_addr().to_string();
+    let (server, _, endpoint, _diagnostics) =
         start_http_server(fixture, &["--bind", &bind, "--tool-mode", "codemode"]).await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
-    let session = initialize_http_mcp(&client, &endpoint).await;
-    let notification = http_mcp_post(
-        &client,
-        &endpoint,
-        Some(&session),
-        http_mcp_message("notifications/initialized", None, json!({})),
-    )
-    .await;
-    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
-    let listing = http_mcp_response(
-        http_mcp_post(
-            &client,
-            &endpoint,
-            Some(&session),
-            http_mcp_message("tools/list", Some(2), json!({})),
-        )
-        .await,
-    )
-    .await;
+    let session = HttpSession::new(endpoint).await;
+    let listing = session.response("tools/list", 2, json!({})).await;
     let names: Vec<_> = listing["result"]["tools"]
         .as_array()
         .unwrap()
@@ -651,20 +449,13 @@ async fn codemode_http_smoke(fixture: &Fixture) {
             "herdr_pane_list",
         ]
     );
-    let success = http_mcp_response(
-        http_mcp_post(
-            &client,
-            &endpoint,
-            Some(&session),
-            http_mcp_message(
-                "tools/call",
-                Some(3),
-                json!({"name":"herdr_workspace_list", "arguments":{}}),
-            ),
+    let success = session
+        .response(
+            "tools/call",
+            3,
+            json!({"name":"herdr_workspace_list", "arguments":{}}),
         )
-        .await,
-    )
-    .await;
+        .await;
     assert!(!is_tool_error(&success));
     let result: cmd_mcp::CmdResult = serde_json::from_str(&response_text(&success)).unwrap();
     assert_eq!(result.exit_code, Some(0));
@@ -680,74 +471,32 @@ async fn codemode_http_smoke(fixture: &Fixture) {
             json!({"name":"herdr_command", "arguments":{"args":["workspace", "list"]}}),
         ),
     ] {
-        let rejected = http_mcp_response(
-            http_mcp_post(
-                &client,
-                &endpoint,
-                Some(&session),
-                http_mcp_message("tools/call", Some(id), payload),
-            )
-            .await,
-        )
-        .await;
+        let rejected = session.response("tools/call", id, payload).await;
         assert_eq!(rejected["error"]["code"], -32601, "{rejected}");
     }
     assert_eq!(fixture.invocations(), before);
-    server.start_kill().unwrap();
-    server.wait().await.unwrap();
+    stop_server(server).await;
     codemode_http_write_smoke(fixture).await;
 }
 
 async fn codemode_http_write_smoke(fixture: &Fixture) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let bind = address.to_string();
-    let (mut server, _, endpoint, _diagnostics) = start_http_server(
+    let bind = test_support::mcp::free_loopback_addr().to_string();
+    let (server, _, endpoint, _diagnostics) = start_http_server(
         fixture,
         &["--bind", &bind, "--write", "--tool-mode", "codemode"],
     )
     .await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
-    let session = initialize_http_mcp(&client, &endpoint).await;
-    let notification = http_mcp_post(
-        &client,
-        &endpoint,
-        Some(&session),
-        http_mcp_message("notifications/initialized", None, json!({})),
-    )
-    .await;
-    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
-    let listing = http_mcp_response(
-        http_mcp_post(
-            &client,
-            &endpoint,
-            Some(&session),
-            http_mcp_message("tools/list", Some(2), json!({})),
-        )
-        .await,
-    )
-    .await;
+    let session = HttpSession::new(endpoint).await;
+    let listing = session.response("tools/list", 2, json!({})).await;
     assert_eq!(listing["result"]["tools"].as_array().unwrap().len(), 9);
     let before = fixture.invocations().len();
-    let closed = http_mcp_response(
-        http_mcp_post(
-            &client,
-            &endpoint,
-            Some(&session),
-            http_mcp_message(
-                "tools/call",
-                Some(3),
-                json!({"name":"herdr_pane_close", "arguments":{"pane":"pane-http"}}),
-            ),
+    let closed = session
+        .response(
+            "tools/call",
+            3,
+            json!({"name":"herdr_pane_close", "arguments":{"pane":"pane-http"}}),
         )
-        .await,
-    )
-    .await;
+        .await;
     assert!(!is_tool_error(&closed), "{closed}");
     let result: cmd_mcp::CmdResult = serde_json::from_str(&response_text(&closed)).unwrap();
     assert_eq!(result.exit_code, Some(0));
@@ -756,8 +505,7 @@ async fn codemode_http_write_smoke(fixture: &Fixture) {
         invocations[before],
         owned_args(&["pane", "close", "pane-http"])
     );
-    server.start_kill().unwrap();
-    server.wait().await.unwrap();
+    stop_server(server).await;
 }
 
 fn response_text(response: &Value) -> String {
@@ -788,19 +536,8 @@ fn owned_args(values: &[&str]) -> Vec<String> {
 // Flow: launch each mode with a fixture, inspect tools and compare direct and codemode calls, then repeat discovery and the read-only gate over codemode HTTP.
 #[tokio::test]
 async fn tool_mode_startup_and_result_presentation() {
+    test_support::tool_mode::verify_startup(env!("CARGO_BIN_EXE_herdr-mcp"));
     let fixture = Fixture::new();
-    let help = fixture.server_command(&["--help"]).output().await.unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
-    for text in ["--tool-mode", "direct", "codemode"] {
-        assert!(help.contains(text), "{help}");
-    }
-    let invalid = fixture
-        .server_command(&["--tool-mode", "invalid"])
-        .output()
-        .await
-        .unwrap();
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
     let mut baseline = None;
     let mut direct_error = None;
     for (mode, flags) in [
@@ -1082,27 +819,27 @@ async fn assert_default_create_preflight_blocks(query_mode: &str) {
         "5",
     ]))
     .await;
-    let response = call(
+    let response = call_args(
         &mut client,
-        vec![
-            "worktree".into(),
-            "create".into(),
-            "--workspace".into(),
-            "selected-linked-workspace".into(),
-            "--branch".into(),
-            "feature/task-1".into(),
+        &[
+            "worktree",
+            "create",
+            "--workspace",
+            "selected-linked-workspace",
+            "--branch",
+            "feature/task-1",
         ],
     )
     .await;
     assert!(is_tool_error(&response), "{query_mode}: {response}");
-    let expected: Vec<Vec<String>> = vec![vec![
-        "--session".into(),
-        "smoke".into(),
-        "worktree".into(),
-        "list".into(),
-        "--workspace".into(),
-        "selected-linked-workspace".into(),
-    ]];
+    let expected = vec![owned_args(&[
+        "--session",
+        "smoke",
+        "worktree",
+        "list",
+        "--workspace",
+        "selected-linked-workspace",
+    ])];
     assert_eq!(
         fixture.invocations(),
         expected,
@@ -1158,28 +895,27 @@ async fn stdio_discovery_and_allowlisted_commands() {
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "herdr_command");
     let tool_description = tools[0]["description"].as_str().unwrap();
-    assert!(tool_description.contains(
-        "Run only `workspace list`; `worktree list/create/open/remove`; `pane list/split/close`; and `pane opencode`."
-    ));
-    assert!(tool_description.contains("Start with `args=[\"--help\"]`"));
-    assert!(tool_description.contains("Mutations require startup `--write`"));
-    assert!(tool_description.contains("explicit workspace/cwd/pane IDs"));
-    assert!(tool_description.contains("No force removal, `agent start`, or raw pane input."));
-    assert!(tool_description.contains("Omit `worktree create --path`"));
-    assert!(tool_description.contains("managed sibling `.worktrees` layout"));
-    assert!(tool_description.contains("Creation opens the root pane"));
-    assert!(tool_description.contains("no extra split is needed"));
-    assert!(tool_description.contains("Use returned cwd/IDs"));
-    assert!(tool_description.contains(
-        "`pane opencode --pane ROOT_PANE_ID [--launcher LAUNCHER] [--agent NAME] --prompt TASK`"
-    ));
-    assert!(
-        tool_description.contains("`LAUNCHER mini [--agent NAME] --prompt TASK ; LAUNCHER -c`")
+    assert_contains_all(
+        tool_description,
+        &[
+            "Run only `workspace list`; `worktree list/create/open/remove`; `pane list/split/close`; and `pane opencode`.",
+            "Start with `args=[\"--help\"]`",
+            "Mutations require startup `--write`",
+            "explicit workspace/cwd/pane IDs",
+            "No force removal, `agent start`, or raw pane input.",
+            "Omit `worktree create --path`",
+            "managed sibling `.worktrees` layout",
+            "Creation opens the root pane",
+            "no extra split is needed",
+            "Use returned cwd/IDs",
+            "`pane opencode --pane ROOT_PANE_ID [--launcher LAUNCHER] [--agent NAME] --prompt TASK`",
+            "`LAUNCHER mini [--agent NAME] --prompt TASK ; LAUNCHER -c`",
+            "LAUNCHER defaults to `opencode`",
+            "`opencode-` plus nonempty ASCII `[A-Za-z0-9_-]+`",
+            "name rule is not executable trust",
+            "trust the target host pane's `PATH` executable",
+        ],
     );
-    assert!(tool_description.contains("LAUNCHER defaults to `opencode`"));
-    assert!(tool_description.contains("`opencode-` plus nonempty ASCII `[A-Za-z0-9_-]+`"));
-    assert!(tool_description.contains("name rule is not executable trust"));
-    assert!(tool_description.contains("trust the target host pane's `PATH` executable"));
     assert!(
         tool_description.split_whitespace().count() <= 130,
         "tool description should remain brief: {} words",
@@ -1209,45 +945,33 @@ async fn stdio_discovery_and_allowlisted_commands() {
     let args_description = tools[0]["inputSchema"]["properties"]["args"]["description"]
         .as_str()
         .unwrap();
-    assert!(args_description.contains("args=[\"--help\"]"));
-    assert!(args_description.contains("static offline help"));
-    assert!(args_description.contains(
-        "Only `workspace list`, `worktree list/create/open/remove`, `pane list/split/close`, and `pane opencode`"
-    ));
-    assert!(
-        args_description
-            .contains("`pane opencode` requires exactly one `--pane ID` and `--prompt TASK`")
-    );
-    assert!(args_description.contains(
-        "optional `--launcher LAUNCHER` accepts exact `opencode` (default) or `opencode-` followed by nonempty ASCII `[A-Za-z0-9_-]+`"
-    ));
-    assert!(args_description.contains("The name check does not establish executable trust"));
-    assert!(args_description.contains("trust the target host pane's `PATH` executable"));
-    assert!(
-        args_description.contains("optional `--agent NAME` is nonempty ASCII `[A-Za-z0-9_-]+`")
-    );
-    assert!(args_description.contains("`--agent=-NAME` or `--agent -NAME`"));
-    assert!(args_description.contains("the default agent is used when `--agent` is omitted"));
-    assert!(
-        args_description
-            .contains("`LAUNCHER mini [--agent NAME] --prompt POSIX_QUOTED_TASK ; LAUNCHER -c`")
-    );
-    assert!(args_description.contains("the selected launcher is used for both commands"));
-    assert!(args_description.contains("only the first command receives the optional agent"));
-    assert!(
-        args_description.contains("verified with `/bin/sh`; fish compatibility is not claimed")
-    );
-    assert!(args_description.contains("about 1 KB on macOS"));
-    assert!(args_description.contains("exactly one `--workspace ID` or absolute `--cwd PATH`"));
-    assert!(args_description.contains("exactly one absolute `--path PATH` or `--branch NAME`"));
-    assert!(args_description.contains("has no force mode"));
-    assert!(args_description.contains("finite `--ratio RATIO` strictly between zero and one"));
-    assert!(args_description.contains("mutually exclusive `--focus` / `--no-focus`"));
-    assert!(args_description.contains("mutations require startup `--write`"));
-    assert!(args_description.contains("managed sibling `.worktrees` layout"));
-    assert!(
-        args_description
-            .contains("returned directory/workspace/root-pane IDs rather than calculating a path")
+    assert_contains_all(
+        args_description,
+        &[
+            "args=[\"--help\"]",
+            "static offline help",
+            "Only `workspace list`, `worktree list/create/open/remove`, `pane list/split/close`, and `pane opencode`",
+            "`pane opencode` requires exactly one `--pane ID` and `--prompt TASK`",
+            "optional `--launcher LAUNCHER` accepts exact `opencode` (default) or `opencode-` followed by nonempty ASCII `[A-Za-z0-9_-]+`",
+            "The name check does not establish executable trust",
+            "trust the target host pane's `PATH` executable",
+            "optional `--agent NAME` is nonempty ASCII `[A-Za-z0-9_-]+`",
+            "`--agent=-NAME` or `--agent -NAME`",
+            "the default agent is used when `--agent` is omitted",
+            "`LAUNCHER mini [--agent NAME] --prompt POSIX_QUOTED_TASK ; LAUNCHER -c`",
+            "the selected launcher is used for both commands",
+            "only the first command receives the optional agent",
+            "verified with `/bin/sh`; fish compatibility is not claimed",
+            "about 1 KB on macOS",
+            "exactly one `--workspace ID` or absolute `--cwd PATH`",
+            "exactly one absolute `--path PATH` or `--branch NAME`",
+            "has no force mode",
+            "finite `--ratio RATIO` strictly between zero and one",
+            "mutually exclusive `--focus` / `--no-focus`",
+            "mutations require startup `--write`",
+            "managed sibling `.worktrees` layout",
+            "returned directory/workspace/root-pane IDs rather than calculating a path",
+        ],
     );
 
     const SHAPE_ERROR: &str = "Tool arguments must contain only args: string[]";
@@ -1269,141 +993,107 @@ async fn stdio_discovery_and_allowlisted_commands() {
         assert_eq!(response["error"]["message"], message);
     }
 
-    let root_help = call(&mut client, vec!["--help".into()]).await;
-    assert!(!is_tool_error(&root_help));
-    let root_help = response_text(&root_help);
-    assert!(root_help.contains("workspace"));
-    assert!(root_help.contains("worktree"));
-    assert!(root_help.contains("pane"));
-    assert!(root_help.contains("Lists are read-only"));
-    assert!(root_help.contains("server startup with --write"));
-    let workspace_help = call(&mut client, vec!["workspace".into(), "--help".into()]).await;
-    assert!(!is_tool_error(&workspace_help));
-    let workspace_help = response_text(&workspace_help);
-    assert!(workspace_help.contains("list"));
-    assert!(workspace_help.contains("Read-only"));
-    let worktree_help = call(&mut client, vec!["worktree".into(), "--help".into()]).await;
-    assert!(!is_tool_error(&worktree_help));
-    let worktree_help = response_text(&worktree_help);
-    assert!(worktree_help.contains("list"));
-    assert!(worktree_help.contains("create"));
-    assert!(worktree_help.contains("open"));
-    assert!(worktree_help.contains("remove"));
-    let list_help = call(
+    for (args, fragments) in [
+        (
+            &["--help"][..],
+            &[
+                "workspace",
+                "worktree",
+                "pane",
+                "Lists are read-only",
+                "server startup with --write",
+            ][..],
+        ),
+        (&["workspace", "--help"][..], &["list", "Read-only"][..]),
+        (
+            &["worktree", "--help"][..],
+            &["list", "create", "open", "remove"][..],
+        ),
+        (
+            &["worktree", "list", "--help"][..],
+            &["--workspace <ID>", "--cwd <PATH>", "exactly one"][..],
+        ),
+        (
+            &["worktree", "create", "--help"][..],
+            &[
+                "--base",
+                "--path",
+                "--branch",
+                "required unless",
+                "managed sibling .worktrees layout",
+                "root-pane IDs",
+                "calculating a path",
+                "no extra split",
+                "--workspace <ID>",
+                "--cwd <PATH>",
+                "--focus",
+                "--no-focus",
+            ][..],
+        ),
+        (
+            &["worktree", "open", "--help"][..],
+            &[
+                "exactly one",
+                "--path <ABSOLUTE_PATH>",
+                "--branch <NAME>",
+                "--workspace <ID>",
+                "--cwd <PATH>",
+            ][..],
+        ),
+        (
+            &["pane", "--help"][..],
+            &["list", "split", "close", "opencode"][..],
+        ),
+        (
+            &["pane", "list", "--help"][..],
+            &["--workspace <ID>", "Explicit workspace ID"][..],
+        ),
+        (
+            &["pane", "split", "--help"][..],
+            &[
+                "--pane <ID>",
+                "--direction <DIRECTION>",
+                "right or down",
+                "--ratio <RATIO>",
+                "strictly between zero and one",
+                "--cwd <PATH>",
+                "--focus",
+                "--no-focus",
+            ][..],
+        ),
+        (
+            &["pane", "close", "--help"][..],
+            &["PANE_ID", "Explicit pane ID"][..],
+        ),
+        (
+            &["pane", "opencode", "--help"][..],
+            &[
+                "--pane <ID>",
+                "--launcher <LAUNCHER>",
+                "opencode (default) or opencode-<SUFFIX>",
+                "nonempty ASCII [A-Za-z0-9_-]+",
+                "name syntax is not executable trust",
+                "trust the target host pane's PATH executable",
+                "default: opencode",
+                "--agent <NAME>",
+                "[A-Za-z0-9_-]+",
+                "--agent=-NAME",
+                "--prompt <TASK>",
+                "OpenCode mini then -c using the selected launcher",
+                "semicolon continues even if mini exits nonzero",
+                "Explicit pane ID",
+            ][..],
+        ),
+    ] {
+        assert_help(&mut client, args, fragments).await;
+    }
+    let remove_help = assert_help(
         &mut client,
-        vec!["worktree".into(), "list".into(), "--help".into()],
+        &["worktree", "remove", "--help"],
+        &["--workspace <CHILD_ID>", "no force mode is available"],
     )
     .await;
-    assert!(!is_tool_error(&list_help));
-    let list_help = response_text(&list_help);
-    assert!(list_help.contains("--workspace <ID>"));
-    assert!(list_help.contains("--cwd <PATH>"));
-    assert!(list_help.contains("exactly one"));
-    let focused = call(
-        &mut client,
-        vec!["worktree".into(), "create".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&focused));
-    let focused = response_text(&focused);
-    assert!(focused.contains("--base"));
-    assert!(focused.contains("--path"));
-    assert!(focused.contains("--branch"));
-    assert!(focused.contains("required unless"));
-    assert!(focused.contains("managed sibling .worktrees layout"));
-    assert!(focused.contains("root-pane IDs"));
-    assert!(focused.contains("calculating a path"));
-    assert!(focused.contains("no extra split"));
-    assert!(focused.contains("--workspace <ID>"));
-    assert!(focused.contains("--cwd <PATH>"));
-    assert!(focused.contains("--focus"));
-    assert!(focused.contains("--no-focus"));
-    let open_help = call(
-        &mut client,
-        vec!["worktree".into(), "open".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&open_help));
-    let open_help = response_text(&open_help);
-    assert!(open_help.contains("exactly one"));
-    assert!(open_help.contains("--path <ABSOLUTE_PATH>"));
-    assert!(open_help.contains("--branch <NAME>"));
-    assert!(open_help.contains("--workspace <ID>"));
-    assert!(open_help.contains("--cwd <PATH>"));
-    let remove_help = call(
-        &mut client,
-        vec!["worktree".into(), "remove".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&remove_help));
-    let remove_help = response_text(&remove_help);
-    assert!(remove_help.contains("--workspace <CHILD_ID>"));
-    assert!(
-        remove_help.contains("no force mode is available"),
-        "{remove_help}"
-    );
     assert!(!remove_help.contains("--force"));
-    let pane_help = call(&mut client, vec!["pane".into(), "--help".into()]).await;
-    assert!(!is_tool_error(&pane_help));
-    let pane_help = response_text(&pane_help);
-    assert!(pane_help.contains("list"));
-    assert!(pane_help.contains("split"));
-    assert!(pane_help.contains("close"));
-    assert!(pane_help.contains("opencode"));
-    let pane_list_help = call(
-        &mut client,
-        vec!["pane".into(), "list".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&pane_list_help));
-    let pane_list_help = response_text(&pane_list_help);
-    assert!(pane_list_help.contains("--workspace <ID>"));
-    assert!(pane_list_help.contains("Explicit workspace ID"));
-    let pane_split_help = call(
-        &mut client,
-        vec!["pane".into(), "split".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&pane_split_help));
-    let pane_split_help = response_text(&pane_split_help);
-    assert!(pane_split_help.contains("--pane <ID>"));
-    assert!(pane_split_help.contains("--direction <DIRECTION>"));
-    assert!(pane_split_help.contains("right or down"));
-    assert!(pane_split_help.contains("--ratio <RATIO>"));
-    assert!(pane_split_help.contains("strictly between zero and one"));
-    assert!(pane_split_help.contains("--cwd <PATH>"));
-    assert!(pane_split_help.contains("--focus"));
-    assert!(pane_split_help.contains("--no-focus"));
-    let pane_close_help = call(
-        &mut client,
-        vec!["pane".into(), "close".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&pane_close_help));
-    let pane_close_help = response_text(&pane_close_help);
-    assert!(pane_close_help.contains("PANE_ID"));
-    assert!(pane_close_help.contains("Explicit pane ID"));
-    let pane_opencode_help = call(
-        &mut client,
-        vec!["pane".into(), "opencode".into(), "--help".into()],
-    )
-    .await;
-    assert!(!is_tool_error(&pane_opencode_help));
-    let pane_opencode_help = response_text(&pane_opencode_help);
-    assert!(pane_opencode_help.contains("--pane <ID>"));
-    assert!(pane_opencode_help.contains("--launcher <LAUNCHER>"));
-    assert!(pane_opencode_help.contains("opencode (default) or opencode-<SUFFIX>"));
-    assert!(pane_opencode_help.contains("nonempty ASCII [A-Za-z0-9_-]+"));
-    assert!(pane_opencode_help.contains("name syntax is not executable trust"));
-    assert!(pane_opencode_help.contains("trust the target host pane's PATH executable"));
-    assert!(pane_opencode_help.contains("default: opencode"));
-    assert!(pane_opencode_help.contains("--agent <NAME>"));
-    assert!(pane_opencode_help.contains("[A-Za-z0-9_-]+"));
-    assert!(pane_opencode_help.contains("--agent=-NAME"));
-    assert!(pane_opencode_help.contains("--prompt <TASK>"));
-    assert!(pane_opencode_help.contains("OpenCode mini then -c using the selected launcher"));
-    assert!(pane_opencode_help.contains("semicolon continues even if mini exits nonzero"));
-    assert!(pane_opencode_help.contains("Explicit pane ID"));
     assert!(
         fixture.invocations().is_empty(),
         "discovery or help spawned native Herdr"
@@ -1433,31 +1123,33 @@ async fn stdio_discovery_and_allowlisted_commands() {
     // Keep command logs and the main repository's mutable Git metadata outside this snapshot.
     let worktree_tree = fixture.root.join(".worktrees");
     let worktree_tree_before = snapshot_worktree_tree(&worktree_tree);
-    let automatic = call(
+    let automatic = call_args(
         &mut client,
-        vec![
-            "worktree".into(),
-            "create".into(),
-            "--workspace".into(),
-            "selected-linked-workspace".into(),
-            "--branch".into(),
-            branch.into(),
-            "--base".into(),
-            "origin/main".into(),
-            "--label".into(),
-            label.into(),
-            "--focus".into(),
+        &[
+            "worktree",
+            "create",
+            "--workspace",
+            "selected-linked-workspace",
+            "--branch",
+            branch,
+            "--base",
+            "origin/main",
+            "--label",
+            label,
+            "--focus",
         ],
     )
     .await;
     assert!(!is_tool_error(&automatic), "{}", response_text(&automatic));
     let automatic_text = response_text(&automatic);
-    assert!(automatic_text.contains("native_workspace_id: child-workspace"));
-    assert!(
-        automatic_text.contains(&format!("native_path: {default_path}")),
-        "unexpected default worktree path: {automatic_text:?}"
+    assert_contains_all(
+        &automatic_text,
+        &[
+            "native_workspace_id: child-workspace",
+            &format!("native_path: {default_path}"),
+            "stdout: λ ; $() literal",
+        ],
     );
-    assert!(automatic_text.contains("stdout: λ ; $() literal"));
     assert!(fixture.linked_checkout.exists());
     assert!(
         !std::path::Path::new(&default_path).exists(),
@@ -1481,9 +1173,9 @@ async fn stdio_discovery_and_allowlisted_commands() {
         "literal λ; $(printf pwned > {}/injected)",
         fixture.root.display()
     );
-    let commands = [
-        vec!["worktree", "list", "--workspace", "workspace one"],
-        vec![
+    let commands: &[&[&str]] = &[
+        &["worktree", "list", "--workspace", "workspace one"],
+        &[
             "worktree",
             "create",
             "--cwd",
@@ -1498,7 +1190,7 @@ async fn stdio_discovery_and_allowlisted_commands() {
             &injection,
             "--no-focus",
         ],
-        vec![
+        &[
             "worktree",
             "open",
             "--workspace",
@@ -1509,9 +1201,9 @@ async fn stdio_discovery_and_allowlisted_commands() {
             "Open branch",
             "--focus",
         ],
-        vec!["worktree", "remove", "--workspace", "child-workspace"],
-        vec!["pane", "list", "--workspace", "workspace one"],
-        vec![
+        &["worktree", "remove", "--workspace", "child-workspace"],
+        &["pane", "list", "--workspace", "workspace one"],
+        &[
             "pane",
             "split",
             "--pane",
@@ -1524,8 +1216,8 @@ async fn stdio_discovery_and_allowlisted_commands() {
             &host_root,
             "--focus",
         ],
-        vec!["pane", "close", "pane-one"],
-        vec![
+        &["pane", "close", "pane-one"],
+        &[
             "worktree",
             "create",
             "--workspace",
@@ -1534,49 +1226,46 @@ async fn stdio_discovery_and_allowlisted_commands() {
             &explicit_path,
         ],
     ];
-    let mut expected = vec![vec![
-        "--session".into(),
-        "smoke".into(),
-        "workspace".into(),
-        "list".into(),
-    ]];
-    expected.push(vec![
-        "--session".into(),
-        "smoke".into(),
-        "worktree".into(),
-        "list".into(),
-        "--workspace".into(),
-        "selected-linked-workspace".into(),
-    ]);
-    expected.push(vec![
-        "--session".into(),
-        "smoke".into(),
-        "worktree".into(),
-        "create".into(),
-        "--cwd".into(),
-        main_root,
-        "--branch".into(),
-        branch.into(),
-        "--base".into(),
-        "origin/main".into(),
-        "--path".into(),
-        default_path,
-        "--label".into(),
-        label.into(),
-        "--focus".into(),
-    ]);
+    let mut expected = vec![
+        owned_args(&["--session", "smoke", "workspace", "list"]),
+        owned_args(&[
+            "--session",
+            "smoke",
+            "worktree",
+            "list",
+            "--workspace",
+            "selected-linked-workspace",
+        ]),
+        owned_args(&[
+            "--session",
+            "smoke",
+            "worktree",
+            "create",
+            "--cwd",
+            &main_root,
+            "--branch",
+            branch,
+            "--base",
+            "origin/main",
+            "--path",
+            &default_path,
+            "--label",
+            label,
+            "--focus",
+        ]),
+    ];
     for (index, command) in commands.iter().enumerate() {
-        let response = call(
-            &mut client,
-            command.iter().map(|value| (*value).to_owned()).collect(),
-        )
-        .await;
+        let response = call_args(&mut client, command).await;
         if index == 3 {
             assert!(is_tool_error(&response));
-            let text = response_text(&response);
-            assert!(text.contains("exit_code: 7"));
-            assert!(text.contains("stdout: λ ; $() literal"));
-            assert!(text.contains("stderr: fixture diagnostic λ"));
+            assert_contains_all(
+                &response_text(&response),
+                &[
+                    "exit_code: 7",
+                    "stdout: λ ; $() literal",
+                    "stderr: fixture diagnostic λ",
+                ],
+            );
         } else {
             assert!(!is_tool_error(&response), "{}", response_text(&response));
         }
@@ -1591,8 +1280,8 @@ async fn stdio_discovery_and_allowlisted_commands() {
                 "explicit --path keeps --branch optional: {command:?}"
             );
         }
-        let mut invocation = vec!["--session".to_owned(), "smoke".to_owned()];
-        invocation.extend(command.iter().map(|value| (*value).to_owned()));
+        let mut invocation = owned_args(&["--session", "smoke"]);
+        invocation.extend(owned_args(command));
         expected.push(invocation);
     }
     assert_eq!(fixture.invocations(), expected);
@@ -1783,7 +1472,7 @@ async fn explicit_wildcard_http_serves_read_only_commands_with_and_without_write
 #[tokio::test]
 async fn http_host_and_origin_policy_rejects_before_native_execution() {
     let fixture = Fixture::new();
-    let (mut server, address, endpoint, _diagnostics) = start_http_server(
+    let (server, address, endpoint, _diagnostics) = start_http_server(
         &fixture,
         &["--bind", "127.0.0.1:0", "--timeout-seconds", "5"],
     )
@@ -1794,42 +1483,25 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
         .build()
         .expect("build loopback HTTP client");
     let numeric_host = format!("127.0.0.1:{}", address.port());
-    let docker_alias_host = "host.docker.internal".to_owned();
     let docker_alias_with_port = format!("host.docker.internal:{}", address.port());
     let uppercase_docker_alias_with_port = format!("HOST.DOCKER.INTERNAL:{}", address.port());
-    let numeric_session =
-        initialize_http_mcp_with_headers(&client, &endpoint, Some(&numeric_host), None).await;
-    let localhost_session =
-        initialize_http_mcp_with_headers(&client, &endpoint, Some("localhost"), None).await;
-    let docker_alias_session =
-        initialize_http_mcp_with_headers(&client, &endpoint, Some(&docker_alias_host), None).await;
-    let docker_alias_with_port_session =
-        initialize_http_mcp_with_headers(&client, &endpoint, Some(&docker_alias_with_port), None)
-            .await;
-    let uppercase_docker_alias_session = initialize_http_mcp_with_headers(
-        &client,
-        &endpoint,
-        Some(&uppercase_docker_alias_with_port),
-        None,
-    )
-    .await;
-    assert_ne!(numeric_session, localhost_session);
+    let mut accepted_sessions = Vec::new();
+    for host in [
+        numeric_host.as_str(),
+        "localhost",
+        "host.docker.internal",
+        &docker_alias_with_port,
+        &uppercase_docker_alias_with_port,
+    ] {
+        let session =
+            initialize_http_mcp(&client, &endpoint, "herdr-http-e2e", Some(host), None).await;
+        accepted_sessions.push((session, host));
+    }
+    let numeric_session = &accepted_sessions[0].0;
+    assert_ne!(numeric_session, &accepted_sessions[1].0);
 
-    let accepted_sessions = [
-        (numeric_session.as_str(), numeric_host.as_str()),
-        (localhost_session.as_str(), "localhost"),
-        (docker_alias_session.as_str(), docker_alias_host.as_str()),
-        (
-            docker_alias_with_port_session.as_str(),
-            docker_alias_with_port.as_str(),
-        ),
-        (
-            uppercase_docker_alias_session.as_str(),
-            uppercase_docker_alias_with_port.as_str(),
-        ),
-    ];
-    for (session, host) in accepted_sessions.iter().copied() {
-        let initialized = http_mcp_post_with_headers(
+    for (session, host) in &accepted_sessions {
+        let initialized = post_http_mcp(
             &client,
             &endpoint,
             Some(session),
@@ -1868,10 +1540,10 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
             Some("https://attacker.example".to_owned()),
         ),
     ] {
-        let response = http_mcp_post_with_headers(
+        let response = post_http_mcp(
             &client,
             &endpoint,
-            Some(&numeric_session),
+            Some(numeric_session),
             call(3),
             host.as_deref(),
             origin.as_deref(),
@@ -1904,11 +1576,11 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
     let ipv6_session = raw_http_header(&ipv6_response, "Mcp-Session-Id")
         .expect("raw IPv6 Host initialization returns an MCP session")
         .to_owned();
-    assert_ne!(ipv6_session, numeric_session);
+    assert_ne!(&ipv6_session, numeric_session);
 
     let (duplicate_host, response) = raw_http_post(
         address,
-        Some(&numeric_session),
+        Some(numeric_session),
         &[&numeric_host, &numeric_host],
         call(4),
     )
@@ -1920,7 +1592,7 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
     );
 
     let (missing_host, response) =
-        raw_http_post(address, Some(&numeric_session), &[], call(5)).await;
+        raw_http_post(address, Some(numeric_session), &[], call(5)).await;
     assert!(
         missing_host.is_client_error(),
         "missing Host received {}: {response}",
@@ -1932,8 +1604,8 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
         fixture.invocations()
     );
 
-    for (id, (session, host)) in (6..).zip(accepted_sessions.iter().copied()) {
-        let valid = http_mcp_post_with_headers(
+    for (id, (session, host)) in (6..).zip(&accepted_sessions) {
+        let valid = post_http_mcp(
             &client,
             &endpoint,
             Some(session),
@@ -1954,8 +1626,7 @@ async fn http_host_and_origin_policy_rejects_before_native_execution() {
             .collect::<Vec<_>>()
     );
 
-    server.start_kill().expect("stop HTTP server");
-    server.wait().await.expect("wait for HTTP server");
+    stop_server(server).await;
 }
 
 // Requirement: (HERDR-002) | specs/herdr/spec.md#requirement-herdr-002-explicit-context-and-mutation-gate
@@ -1972,22 +1643,22 @@ async fn write_enabled_allowlist_rejects_unsupported_commands() {
     let mut client =
         start_stdio(fixture.server_command(&["--write", "--timeout-seconds", "5"])).await;
 
-    let blocked = vec![
-        vec!["agent", "start"],
-        vec!["pane", "run", "--pane", "pane-one", "echo", "hello"],
-        vec!["pane", "send-text", "--pane", "pane-one", "hello"],
-        vec!["pane", "send-keys", "--pane", "pane-one", "Enter"],
-        vec!["pane", "create", "--workspace", "workspace-one"],
-        vec!["pane", "remove", "pane-one"],
-        vec!["worktree", "remove", "--workspace", "child", "--force"],
-        vec![
+    let blocked: &[&[&str]] = &[
+        &["agent", "start"],
+        &["pane", "run", "--pane", "pane-one", "echo", "hello"],
+        &["pane", "send-text", "--pane", "pane-one", "hello"],
+        &["pane", "send-keys", "--pane", "pane-one", "Enter"],
+        &["pane", "create", "--workspace", "workspace-one"],
+        &["pane", "remove", "pane-one"],
+        &["worktree", "remove", "--workspace", "child", "--force"],
+        &[
             "worktree",
             "remove",
             "--workspace",
             "child",
             "--trust-repository",
         ],
-        vec![
+        &[
             "pane",
             "split",
             "--pane",
@@ -1997,7 +1668,7 @@ async fn write_enabled_allowlist_rejects_unsupported_commands() {
             "--env",
             "KEY=value",
         ],
-        vec![
+        &[
             "pane",
             "split",
             "--pane",
@@ -2006,21 +1677,14 @@ async fn write_enabled_allowlist_rejects_unsupported_commands() {
             "right",
             "--current",
         ],
-        vec!["worktree", "list"],
-        vec!["worktree", "create", "--branch", "feature/no-context"],
-        vec!["worktree", "open", "--branch", "feature/no-context"],
-        vec!["pane", "list"],
-        vec!["pane", "split", "--direction", "right"],
-        vec!["pane", "close"],
+        &["worktree", "list"],
+        &["worktree", "create", "--branch", "feature/no-context"],
+        &["worktree", "open", "--branch", "feature/no-context"],
+        &["pane", "list"],
+        &["pane", "split", "--direction", "right"],
+        &["pane", "close"],
     ];
-    for args in blocked {
-        let response = call(
-            &mut client,
-            args.iter().map(|value| (*value).to_owned()).collect(),
-        )
-        .await;
-        assert!(is_tool_error(&response), "accepted {args:?}: {response}");
-    }
+    assert_rejected_args(&mut client, blocked).await;
     assert!(
         fixture.invocations().is_empty(),
         "write-enabled unsupported or implicit-target calls reached native Herdr"
@@ -2045,14 +1709,14 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
     let fixture = Fixture::new();
     let mut client = start_stdio(fixture.server_command(&["--timeout-seconds", "5"])).await;
 
-    let listed = call(&mut client, vec!["workspace".into(), "list".into()]).await;
+    let listed = call_args(&mut client, &["workspace", "list"]).await;
     assert!(!is_tool_error(&listed));
     let host_root = fixture.root.to_str().unwrap().to_owned();
-    let blocked = vec![
-        vec!["worktree", "list"],
-        vec!["worktree", "list", "--cwd", "."],
-        vec!["worktree", "list", "--workspace", "ws", "--cwd", &host_root],
-        vec![
+    let blocked: &[&[&str]] = &[
+        &["worktree", "list"],
+        &["worktree", "list", "--cwd", "."],
+        &["worktree", "list", "--workspace", "ws", "--cwd", &host_root],
+        &[
             "worktree",
             "list",
             "--workspace",
@@ -2060,7 +1724,7 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--remote",
             "origin",
         ],
-        vec![
+        &[
             "worktree",
             "create",
             "--workspace",
@@ -2068,7 +1732,7 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--branch",
             "feature/no-write",
         ],
-        vec![
+        &[
             "worktree",
             "create",
             "--workspace",
@@ -2076,7 +1740,7 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--path",
             "relative",
         ],
-        vec![
+        &[
             "worktree",
             "open",
             "--workspace",
@@ -2084,9 +1748,9 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--branch",
             "feature",
         ],
-        vec!["worktree", "remove", "--workspace", "child"],
-        vec!["worktree", "remove", "--workspace", "child", "--force"],
-        vec![
+        &["worktree", "remove", "--workspace", "child"],
+        &["worktree", "remove", "--workspace", "child", "--force"],
+        &[
             "worktree",
             "create",
             "--workspace",
@@ -2094,7 +1758,7 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--branch",
             "--force",
         ],
-        vec![
+        &[
             "worktree",
             "create",
             "--workspace",
@@ -2102,10 +1766,10 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--focus",
             "--no-focus",
         ],
-        vec!["pane", "create", "--workspace", "ws"],
-        vec!["pane", "remove", "pane"],
-        vec!["pane", "split", "--pane", "pane", "--direction", "down"],
-        vec![
+        &["pane", "create", "--workspace", "ws"],
+        &["pane", "remove", "pane"],
+        &["pane", "split", "--pane", "pane", "--direction", "down"],
+        &[
             "pane",
             "split",
             "--pane",
@@ -2115,24 +1779,12 @@ async fn read_only_gate_unsafe_inputs_and_bind_policy() {
             "--ratio",
             "NaN",
         ],
-        vec!["pane", "close", "--pane", "pane"],
-        vec!["pane", "close", "pane"],
+        &["pane", "close", "--pane", "pane"],
+        &["pane", "close", "pane"],
+        &["workspace", "list\n"],
+        &["workspace\0list"],
     ];
-    for args in blocked {
-        let response = call(
-            &mut client,
-            args.iter().map(|value| (*value).to_owned()).collect(),
-        )
-        .await;
-        assert!(is_tool_error(&response), "accepted {args:?}: {response}");
-    }
-    for args in [
-        vec!["workspace".to_owned(), "list\n".to_owned()],
-        vec!["workspace\0list".to_owned()],
-    ] {
-        let response = call(&mut client, args).await;
-        assert!(is_tool_error(&response));
-    }
+    assert_rejected_args(&mut client, blocked).await;
     let oversized = call(&mut client, vec!["x".repeat(64 * 1024 + 1)]).await;
     assert!(is_tool_error(&oversized));
     assert_eq!(
@@ -2188,49 +1840,34 @@ async fn pane_opencode_launches_mini_then_continues() {
     ]))
     .await;
     let prompt = r#"Fix "it's" $HOME; `touch injected` λ * ! done"#;
+    let launch_args = |options: &[&str]| {
+        [
+            owned_args(&["pane", "opencode", "--pane", "pane-one"]),
+            owned_args(options),
+        ]
+        .concat()
+    };
     let cases = vec![
         (
-            owned_args(&["pane", "opencode", "--pane", "pane-one", "--prompt", prompt]),
+            launch_args(&["--prompt", prompt]),
             r#"opencode mini --prompt 'Fix "it'\''s" $HOME; `touch injected` λ * ! done' ; opencode -c"#,
             "opencode",
             owned_args(&["mini", "--prompt", prompt]),
         ),
         (
-            owned_args(&[
-                "pane",
-                "opencode",
-                "--pane",
-                "pane-one",
-                "--launcher",
-                "opencode",
-                "--prompt",
-                "Launcher only",
-            ]),
+            launch_args(&["--launcher", "opencode", "--prompt", "Launcher only"]),
             "opencode mini --prompt 'Launcher only' ; opencode -c",
             "opencode",
             owned_args(&["mini", "--prompt", "Launcher only"]),
         ),
         (
-            owned_args(&[
-                "pane",
-                "opencode",
-                "--pane",
-                "pane-one",
-                "--agent",
-                "Agent_09-Z",
-                "--prompt",
-                "Agent only",
-            ]),
+            launch_args(&["--agent", "Agent_09-Z", "--prompt", "Agent only"]),
             "opencode mini --agent Agent_09-Z --prompt 'Agent only' ; opencode -c",
             "opencode",
             owned_args(&["mini", "--agent", "Agent_09-Z", "--prompt", "Agent only"]),
         ),
         (
-            owned_args(&[
-                "pane",
-                "opencode",
-                "--pane",
-                "pane-one",
+            launch_args(&[
                 "--launcher",
                 "opencode",
                 "--agent=-name",
@@ -2242,31 +1879,13 @@ async fn pane_opencode_launches_mini_then_continues() {
             owned_args(&["mini", "--agent=-name", "--prompt", "Both options"]),
         ),
         (
-            owned_args(&[
-                "pane",
-                "opencode",
-                "--pane",
-                "pane-one",
-                "--launcher",
-                "opencode",
-                "--prompt",
-                "Explicit default",
-            ]),
+            launch_args(&["--launcher", "opencode", "--prompt", "Explicit default"]),
             "opencode mini --prompt 'Explicit default' ; opencode -c",
             "opencode",
             owned_args(&["mini", "--prompt", "Explicit default"]),
         ),
         (
-            owned_args(&[
-                "pane",
-                "opencode",
-                "--pane",
-                "pane-one",
-                "--agent",
-                "-name",
-                "--prompt",
-                "Leading hyphen",
-            ]),
+            launch_args(&["--agent", "-name", "--prompt", "Leading hyphen"]),
             "opencode mini --agent=-name --prompt 'Leading hyphen' ; opencode -c",
             "opencode",
             owned_args(&["mini", "--agent=-name", "--prompt", "Leading hyphen"]),
@@ -2302,16 +1921,7 @@ async fn pane_opencode_launches_mini_then_continues() {
     {
         let prompt = format!("Selected launcher {launcher}");
         let command = format!("{launcher} mini --prompt '{prompt}' ; {launcher} -c");
-        let args = owned_args(&[
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--launcher",
-            launcher,
-            "--prompt",
-            prompt.as_str(),
-        ]);
+        let args = launch_args(&["--launcher", launcher, "--prompt", &prompt]);
         let launched = call(&mut client, args).await;
         assert!(!is_tool_error(&launched), "{}", response_text(&launched));
         expected.push(owned_args(&[
@@ -2390,6 +2000,13 @@ async fn pane_opencode_rejects_invalid_and_read_only_launches() {
     ])];
     assert_eq!(fixture.invocations(), expected);
 
+    let launch = |tail: &[&'static str]| {
+        [
+            vec!["pane", "opencode", "--pane", "pane-one", "--prompt", "Task"],
+            tail.to_vec(),
+        ]
+        .concat()
+    };
     let mut rejected = vec![
         vec!["pane", "opencode", "--prompt", "Task"],
         vec!["pane", "opencode", "--pane", "pane-one"],
@@ -2397,26 +2014,11 @@ async fn pane_opencode_rejects_invalid_and_read_only_launches() {
         vec![
             "pane", "opencode", "--pane", "pane-one", "--pane", "pane-two", "--prompt", "Task",
         ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--prompt", "Again",
-        ],
+        launch(&["--prompt", "Again"]),
         vec!["pane", "opencode", "pane-one", "Task"],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "extra",
-        ],
-        vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--env",
-            "KEY=value",
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--focus",
-        ],
+        launch(&["extra"]),
+        launch(&["--env", "KEY=value"]),
+        launch(&["--focus"]),
         vec!["pane", "opencode", "--pane", "", "--prompt", "Task"],
         vec![
             "pane",
@@ -2466,63 +2068,15 @@ async fn pane_opencode_rejects_invalid_and_read_only_launches() {
             "Task",
         ],
         vec!["pane", "run", "--pane", "pane-one", "echo", "hello"],
-        vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--launcher",
-        ],
-        vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--launcher",
-            "",
-        ],
-        vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--launcher=",
-        ],
-        vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--launcher",
-            "opencode",
-            "--launcher",
-            REJECTED_LAUNCHER,
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent",
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent", "",
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent=",
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent", "--prompt",
-            "Task",
-        ],
-        vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent", "first",
-            "--agent", "second",
-        ],
+        launch(&["--launcher"]),
+        launch(&["--launcher", ""]),
+        launch(&["--launcher="]),
+        launch(&["--launcher", "opencode", "--launcher", REJECTED_LAUNCHER]),
+        launch(&["--agent"]),
+        launch(&["--agent", ""]),
+        launch(&["--agent="]),
+        launch(&["--agent", "--prompt", "Task"]),
+        launch(&["--agent", "first", "--agent", "second"]),
     ];
     for launcher in [
         "unknown",
@@ -2549,16 +2103,7 @@ async fn pane_opencode_rejects_invalid_and_read_only_launches() {
         "λ",
         "opencode\t",
     ] {
-        rejected.push(vec![
-            "pane",
-            "opencode",
-            "--pane",
-            "pane-one",
-            "--prompt",
-            "Task",
-            "--launcher",
-            launcher,
-        ]);
+        rejected.push(launch(&["--launcher", launcher]));
     }
     for agent in [
         ".",
@@ -2573,14 +2118,9 @@ async fn pane_opencode_rejects_invalid_and_read_only_launches() {
         "name\tinside",
         "name\ninside",
     ] {
-        rejected.push(vec![
-            "pane", "opencode", "--pane", "pane-one", "--prompt", "Task", "--agent", agent,
-        ]);
+        rejected.push(launch(&["--agent", agent]));
     }
-    for args in rejected {
-        let response = call(&mut client, owned_args(&args)).await;
-        assert!(is_tool_error(&response), "accepted {args:?}: {response}");
-    }
+    assert_rejected_args(&mut client, &rejected).await;
     assert_eq!(
         fixture.invocations(),
         expected,

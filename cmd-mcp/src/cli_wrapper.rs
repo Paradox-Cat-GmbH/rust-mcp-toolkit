@@ -92,7 +92,7 @@ pub struct CliWrapper {
     cwd: PathBuf,
     timeout: Duration,
     prefix: &'static str,
-    environment: Vec<(OsString, OsString)>,
+    environment: Arc<Vec<(OsString, OsString)>>,
     directory: Option<Arc<File>>,
     _startup_files: Vec<Arc<tempfile::NamedTempFile>>,
 }
@@ -161,7 +161,7 @@ impl CliWrapper {
             cwd,
             timeout,
             prefix,
-            environment,
+            environment: Arc::new(environment),
             directory: None,
             _startup_files: Vec::new(),
         }
@@ -170,8 +170,9 @@ impl CliWrapper {
     /// Set a trusted startup environment value without modifying process-global
     /// environment. This is not exposed through command requests.
     pub fn with_environment(mut self, name: &str, value: &str) -> Self {
-        self.environment.retain(|(key, _)| key != name);
-        self.environment.push((name.into(), value.into()));
+        let env = Arc::make_mut(&mut self.environment);
+        env.retain(|(key, _)| key != name);
+        env.push((name.into(), value.into()));
         self
     }
 
@@ -186,7 +187,7 @@ impl CliWrapper {
             "Inherited capability must be a directory"
         );
         self.directory = Some(Arc::new(directory));
-        self.environment.push((DIRECTORY_PATH.into(), path.into()));
+        Arc::make_mut(&mut self.environment).push((DIRECTORY_PATH.into(), path.into()));
         Ok(self)
     }
 
@@ -200,13 +201,10 @@ impl CliWrapper {
         }
     }
 
-    /// Replace one protected startup flag/value pair with a private immutable
-    /// snapshot. The owner is shared by wrapper clones and survives every child
-    /// invocation for the wrapper's lifetime.
-    pub fn with_startup_file(mut self, flag: &str, bytes: &[u8]) -> anyhow::Result<Self> {
+    fn find_startup_option(&self, flag: &str, label: &str) -> anyhow::Result<(usize, usize)> {
         anyhow::ensure!(
             self.protected_flags.contains(&flag),
-            "Startup file option {flag} must be pinned"
+            "{label} {flag} must be pinned"
         );
         let positions: Vec<_> = self
             .startup_args
@@ -221,14 +219,21 @@ impl CliWrapper {
             .collect();
         anyhow::ensure!(
             positions.len() == 1 && self.startup_args[positions[0]] == flag,
-            "Startup file option {flag} must appear exactly once as a separate flag/value pair"
+            "{label} {flag} must appear exactly once as a separate flag/value pair"
         );
         let value_index = positions[0] + 1;
         anyhow::ensure!(
             value_index < self.startup_args.len(),
-            "Startup file option {flag} is missing its value"
+            "{label} {flag} is missing its value"
         );
+        Ok((positions[0], value_index))
+    }
 
+    /// Replace one protected startup flag/value pair with a private immutable
+    /// snapshot. The owner is shared by wrapper clones and survives every child
+    /// invocation for the wrapper's lifetime.
+    pub fn with_startup_file(mut self, flag: &str, bytes: &[u8]) -> anyhow::Result<Self> {
+        let (_, value_index) = self.find_startup_option(flag, "Startup file option")?;
         let mut snapshot = tempfile::NamedTempFile::new()?;
         snapshot.write_all(bytes)?;
         snapshot.flush()?;
@@ -244,31 +249,7 @@ impl CliWrapper {
     /// Omit one trusted protected startup flag/value pair without changing the
     /// pinned executable, environment, cwd, capabilities or startup-file owners.
     pub fn without_startup_option(mut self, flag: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            self.protected_flags.contains(&flag),
-            "Startup option {flag} must be pinned"
-        );
-        let positions: Vec<_> = self
-            .startup_args
-            .iter()
-            .enumerate()
-            .filter_map(|(index, argument)| {
-                let name = argument
-                    .split_once('=')
-                    .map_or(argument.as_str(), |(name, _)| name);
-                (name == flag).then_some(index)
-            })
-            .collect();
-        anyhow::ensure!(
-            positions.len() == 1 && self.startup_args[positions[0]] == flag,
-            "Startup option {flag} must appear exactly once as a separate flag/value pair"
-        );
-        let flag_index = positions[0];
-        let value_index = flag_index + 1;
-        anyhow::ensure!(
-            value_index < self.startup_args.len(),
-            "Startup option {flag} is missing its value"
-        );
+        let (flag_index, value_index) = self.find_startup_option(flag, "Startup option")?;
         let value = &self.startup_args[value_index];
         let value_name = value
             .split_once('=')
@@ -328,7 +309,11 @@ impl CliWrapper {
         // its pathname (which could now identify a replacement directory).
         command
             .env_clear()
-            .envs(self.environment.iter().cloned())
+            .envs(
+                self.environment
+                    .iter()
+                    .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
+            )
             .args(&self.startup_args)
             .args(args);
         let stdin = match &self.directory {
@@ -403,16 +388,16 @@ impl CliWrapper {
             let mut result = self
                 .execute_with_cancellation(args, progress, cancellation)
                 .await;
-            if result.output.len() == 1
-                && result.status.is_none()
-                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&result.output[0])
-            {
-                let direct_success = result.is_success() && result.stderr.is_empty();
-                let structured_domain_failure =
-                    result.exit_code == Some(1) && is_json_failure_payload(&parsed);
-                if (direct_success || structured_domain_failure)
-                    && crate::output::json_string_len(&result.output[0]) <= crate::MCP_TEXT_LIMIT
-                {
+            if result.output.len() == 1 && result.status.is_none() {
+                let text = &result.output[0];
+                let passthrough = if result.is_success() && result.stderr.is_empty() {
+                    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+                } else if result.exit_code == Some(1) {
+                    is_json_failure_text(text)
+                } else {
+                    false
+                };
+                if passthrough && crate::output::json_string_len(text) <= crate::MCP_TEXT_LIMIT {
                     return result.output.remove(0);
                 }
             }
@@ -467,17 +452,69 @@ pub fn inherited_directory() -> anyhow::Result<Option<(File, String)>> {
     Ok(Some((file, path)))
 }
 
-fn is_json_failure_payload(value: &serde_json::Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.get("error").is_some_and(|v| !v.is_null())
-        || object.get("status").is_some_and(|v| !v.is_null())
-        || object.get("valid").and_then(serde_json::Value::as_bool) == Some(false)
-        || object
-            .get("issues")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|issues| !issues.is_empty())
+fn is_json_failure_text(text: &str) -> bool {
+    struct NonEmptySeq;
+    impl<'de> serde::de::Visitor<'de> for NonEmptySeq {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<bool, S::Error> {
+            let mut non_empty = false;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                non_empty = true;
+            }
+            Ok(non_empty)
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<bool, M::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_none<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+    }
+    fn de_non_empty_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        d.deserialize_any(NonEmptySeq)
+    }
+    #[derive(serde::Deserialize)]
+    struct FailureProbe {
+        #[serde(default)]
+        error: Option<serde::de::IgnoredAny>,
+        #[serde(default)]
+        status: Option<serde::de::IgnoredAny>,
+        #[serde(default)]
+        valid: Option<serde_json::Value>,
+        #[serde(default, deserialize_with = "de_non_empty_seq")]
+        issues: bool,
+    }
+    serde_json::from_str::<FailureProbe>(text).is_ok_and(|probe| {
+        probe.error.is_some()
+            || probe.status.is_some()
+            || probe.valid == Some(serde_json::Value::Bool(false))
+            || probe.issues
+    })
 }
 
 /// Domain CLIs retain complete YAML/JSON values and signal unsuccessful operations
@@ -485,9 +522,7 @@ fn is_json_failure_payload(value: &serde_json::Value) -> bool {
 pub fn emit_cli_output(text: &str) -> anyhow::Result<()> {
     std::io::stdout().lock().write_all(text.as_bytes())?;
     let failed = if crate::output::cli_json_output() {
-        serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .is_some_and(|value| is_json_failure_payload(&value))
+        is_json_failure_text(text)
     } else {
         // This text is emitted by our canonical YAML serializers, not an external
         // CLI or remote body. Inspect only their unindented diagnostic records;

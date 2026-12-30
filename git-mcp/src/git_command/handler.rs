@@ -1,13 +1,14 @@
+use super::authorization::require_allowed_remote_with_config;
 use super::authorization::sanitize_git_environment;
+use super::config::GitConfig;
 use super::{
     LeasedPush, PreparedCherryPick, PreparedRebase, RemoteDirection,
     check_configured_push_refspecs, check_git_safety, effective_transfer_remote,
     git_command_is_write, load_rebase_state_snapshot, parse_branch_delete_request,
     prepare_branch_delete, prepare_branch_switch, prepare_cherry_pick, prepare_rebase,
     prepare_reset, prepare_restore, reject_conflicting_operation_during_cherry_pick,
-    reject_conflicting_operation_during_rebase, require_allowed_remote,
-    require_attached_non_default_branch, require_clean_default_branch_for_pull,
-    require_fetch_authorized_repository,
+    reject_conflicting_operation_during_rebase, require_attached_non_default_branch,
+    require_clean_default_branch_for_pull, require_fetch_authorized_repository,
 };
 use cmd_mcp::{
     CallTimer, CmdResult, canonicalize_cwd, progress_reporter, run_cmd,
@@ -188,38 +189,25 @@ async fn prepare_operation_state(input: &GitCommandInput<'_>) -> Result<Prepared
     let args = input.args.unwrap_or(&[]);
     let is_branch_delete = input.command == "branch" && parse_branch_delete_request(args).is_some();
 
+    let conflicts_with_rebase = matches!(
+        input.command,
+        "push" | "commit" | "checkout" | "switch" | "pull"
+    );
+    let conflicts_with_cherry_pick = conflicts_with_rebase || input.command == "rebase";
     let needs_rebase_state = is_branch_delete
-        || matches!(
-            input.command,
-            "push"
-                | "commit"
-                | "checkout"
-                | "switch"
-                | "pull"
-                | "rebase"
-                | "reset"
-                | "cherry-pick"
-                | "restore"
-        );
+        || conflicts_with_cherry_pick
+        || matches!(input.command, "reset" | "cherry-pick" | "restore");
     let rebase_state = if needs_rebase_state {
         Some(load_rebase_state_snapshot(validated_cwd.as_deref(), input.timeout).await?)
     } else {
         None
     };
 
-    if matches!(
-        input.command,
-        "push" | "commit" | "checkout" | "switch" | "pull" | "rebase"
-    ) && let Some(state) = rebase_state.as_ref()
-    {
+    if conflicts_with_cherry_pick && let Some(state) = rebase_state.as_ref() {
         reject_conflicting_operation_during_cherry_pick(state, input.command)?;
     }
 
-    if matches!(
-        input.command,
-        "push" | "commit" | "checkout" | "switch" | "pull"
-    ) && let Some(state) = rebase_state.as_ref()
-    {
+    if conflicts_with_rebase && let Some(state) = rebase_state.as_ref() {
         reject_conflicting_operation_during_rebase(state, input.command)?;
     }
 
@@ -257,9 +245,11 @@ async fn authorize_and_preflight_transfer(
     input: &GitCommandInput<'_>,
     prepared: &PreparedOperation,
 ) -> Result<Option<String>, String> {
+    let config = GitConfig::new(prepared.cwd.as_deref(), input.timeout);
     let transfer_remote = if matches!(input.command, "push" | "fetch") {
         Some(
             effective_transfer_remote(
+                &config,
                 prepared.cwd.as_deref(),
                 input.command,
                 input.args.unwrap_or(&[]),
@@ -291,7 +281,8 @@ async fn authorize_and_preflight_transfer(
         } else {
             "git write command".to_string()
         };
-        require_allowed_remote(
+        require_allowed_remote_with_config(
+            &config,
             prepared.cwd.as_deref(),
             remote,
             input.allowed_repos,
@@ -310,7 +301,7 @@ async fn authorize_and_preflight_transfer(
         && input.leased_push.is_none()
         && let Some(remote) = transfer_remote.as_deref()
     {
-        check_configured_push_refspecs(prepared.cwd.as_deref(), remote, input.timeout).await?;
+        check_configured_push_refspecs(&config, remote).await?;
     }
 
     if input.command == "pull" {

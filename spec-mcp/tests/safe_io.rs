@@ -1,8 +1,7 @@
-#[path = "../../cmd-mcp/tests/support/git_fixture.rs"]
-mod git_fixture;
-#[path = "../../cmd-mcp/tests/support/cli_response.rs"]
-mod structured_response;
-
+use crate::stdio::{
+    Client, MARKER, TestResult, call, companion_path, issues_only, snapshot, spawn,
+    structured_response, write_fixture,
+};
 use rmcp::{
     model::{CallToolRequest, CallToolRequestParams, ClientRequest},
     service::ServiceExt,
@@ -19,12 +18,8 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
+use test_support::git as git_fixture;
 
-#[path = "support/stdio.rs"]
-mod stdio;
-use stdio::{Client, TestResult, call, companion_path, spawn};
-
-const MARKER: &str = "This repository uses the `spec-mcp` specification workflow. For repository-changing work, use `spec-mcp` to discover and follow the applicable specification workflow.";
 const SPEC: &str = r#"# demo Specification
 
 ## Purpose
@@ -56,15 +51,7 @@ const ATOMIC_TEMP_DIRECTORY: &str = ".nested.spec-mcp-123e4567-e89b-12d3-a456-42
 const ATOMIC_TEMP_FILE: &str = ".spec.md.spec-mcp-123e4567-e89b-12d3-a456-426614174000.tmp";
 
 fn fixture(root: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(root.join("specs/demo"))?;
-    fs::create_dir_all(root.join("demo/tests"))?;
-    fs::write(root.join("AGENTS.md"), format!("{MARKER}\n"))?;
-    fs::write(root.join("specs/demo/spec.md"), SPEC)?;
-    fs::write(root.join("demo/tests/evidence.rs"), EVIDENCE)?;
-    fs::write(
-        root.join("specs/README.md"),
-        "# stale overview\n\n## Custom notes\n\nPreserve this.\n",
-    )
+    write_fixture(root, SPEC, Some(EVIDENCE))
 }
 
 #[cfg(unix)]
@@ -189,43 +176,6 @@ exec "$SPEC_MCP_REAL_GIT" "$@"
         .env("SPEC_MCP_REAL_GIT", real_git_executable()?)
         .env("SPEC_MCP_UNRELATED_ENV", "preserve-this-native-env");
     Ok(().serve(TokioChildProcess::new(command)?).await?)
-}
-
-fn issues_only(value: &Value) {
-    assert!(
-        value["issues"]
-            .as_array()
-            .is_some_and(|issues| !issues.is_empty()),
-        "{value}"
-    );
-    assert_eq!(value.as_object().unwrap().len(), 1, "{value}");
-}
-
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(root: &Path, path: &Path, entries: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let metadata = fs::symlink_metadata(path).unwrap();
-        let bytes = if metadata.file_type().is_symlink() {
-            let mut value = b"symlink:".to_vec();
-            value.extend_from_slice(fs::read_link(path).unwrap().as_os_str().as_encoded_bytes());
-            value
-        } else if metadata.is_file() {
-            fs::read(path).unwrap()
-        } else if metadata.is_dir() {
-            Vec::new()
-        } else {
-            b"special".to_vec()
-        };
-        entries.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
-        if metadata.is_dir() {
-            for entry in fs::read_dir(path).unwrap() {
-                walk(root, &entry.unwrap().path(), entries);
-            }
-        }
-    }
-
-    let mut entries = BTreeMap::new();
-    walk(root, root, &mut entries);
-    entries
 }
 
 fn generated_snapshot(root: &Path) -> std::io::Result<BTreeMap<String, Option<Vec<u8>>>> {

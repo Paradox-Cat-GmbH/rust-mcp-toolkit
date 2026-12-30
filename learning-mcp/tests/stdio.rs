@@ -4,12 +4,10 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
-mod common;
-#[path = "../../cmd-mcp/tests/support/git_fixture.rs"]
-mod git_fixture;
-use common::*;
+use crate::common::*;
 use serde_json::json;
 use std::{fs, path::Path};
+use test_support::git as git_fixture;
 
 fn git_at(root: &Path, args: &[&str]) {
     let output = git_fixture::git_command(root).args(args).output().unwrap();
@@ -251,15 +249,9 @@ fn rediscover_saved_curriculum_and_preserve_checkpoint() {
     write(root.path(), session_path, &session);
     let invalid_source = fs::read(root.path().join(session_path)).unwrap();
     let mut client = Client::new(root.path());
-    let invalid = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+    let invalid = client.repair();
     assert_eq!(invalid["valid"], false);
-    assert!(
-        invalid["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["rule"] == "session.checkpoint")
-    );
+    assert!(has_rule(&invalid, "session.checkpoint"));
     assert_eq!(invalid["changed_paths"], json!([]));
     assert_eq!(
         fs::read(root.path().join(session_path)).unwrap(),
@@ -272,7 +264,7 @@ fn rediscover_saved_curriculum_and_preserve_checkpoint() {
     write(root.path(), session_path, &session);
     let saved_plan = fs::read(root.path().join("subjects/cs/overview.md")).unwrap();
     let saved_checkpoint = fs::read(root.path().join(session_path)).unwrap();
-    let check = client.call("validate", json!({"as_of":"2026-01-10"}));
+    let check = client.check();
     assert_eq!(check["valid"], false);
     assert!(
         check["issues"]
@@ -281,17 +273,11 @@ fn rediscover_saved_curriculum_and_preserve_checkpoint() {
             .iter()
             .all(|i| i["rule"] == "generated.stale")
     );
-    assert_eq!(
-        client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}))["valid"],
-        true
-    );
-    assert_eq!(
-        client.call("validate", json!({"as_of":"2026-01-10"}))["valid"],
-        true
-    );
+    assert_eq!(client.repair()["valid"], true);
+    assert_eq!(client.check()["valid"], true);
     drop(client);
     let mut resumed = Client::new(root.path());
-    let discovered = resumed.call("list_subjects", json!({"as_of":"2026-01-10"}));
+    let discovered = resumed.subjects();
     assert_eq!(discovered["issues"], json!([]));
     let s = &discovered["data"]["subjects"][0];
     assert_eq!(s["active_plan"], "cs-v1");
@@ -304,10 +290,7 @@ fn rediscover_saved_curriculum_and_preserve_checkpoint() {
     );
     assert_eq!(topics["issues"], json!([]));
     assert_eq!(topics["data"]["topics"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        resumed.call("validate", json!({"as_of":"2026-01-10"}))["valid"],
-        true
-    );
+    assert_eq!(resumed.check()["valid"], true);
     assert_eq!(
         fs::read(root.path().join("subjects/cs/overview.md")).unwrap(),
         saved_plan
@@ -469,7 +452,7 @@ fn reject_unsupported_judgments() {
         write(root.path(), "subjects/cs/topics/search.md", &detail);
         let original = fs::read(root.path().join("subjects/cs/assessments/one.md")).unwrap();
         let mut client = Client::new(root.path());
-        let result = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let result = client.repair();
         assert_eq!(result["valid"], false, "{case}: {result}");
         let expected = match case {
             "immediate" => "retention.delay",
@@ -477,21 +460,10 @@ fn reject_unsupported_judgments() {
             "correction_cycle" => "correction.cycle",
             _ => "judgment.unsupported",
         };
-        assert!(
-            result["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"] == expected),
-            "{case}: {result}"
-        );
+        assert!(has_rule(&result, expected), "{case}: {result}");
         if matches!(case, "immediate" | "transfer") {
             assert!(
-                !result["issues"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|i| i["rule"] == "judgment.unsupported"),
+                !has_rule(&result, "judgment.unsupported"),
                 "must not be confounded: {result}"
             );
         }
@@ -515,33 +487,29 @@ fn repair_preserves_and_is_idempotent() {
     seed(root.path());
     let target = root.path().join("subjects/cs/progress.md");
     fs::write(&target, "Authored prefix\r\n\n<!-- LEARNING-MCP:PROGRESS:START -->\nstale\n<!-- LEARNING-MCP:PROGRESS:END -->\nAuthored suffix\r\n").unwrap();
-    let sources: Vec<_> = source_paths(root.path())
-        .iter()
-        .map(fs::read)
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let sources = snapshot_files(root.path(), &[]);
     let mut client = Client::new(root.path());
-    let check = client.call("validate", json!({"as_of":"2026-01-10"}));
-    assert_eq!(check["valid"], false);
+    assert_eq!(client.check()["valid"], false);
     assert!(!root.path().join("subjects/README.md").exists());
-    let repaired = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+    let repaired = client.repair();
     assert_eq!(repaired["valid"], true, "{repaired}");
     assert_eq!(repaired["changed_paths"].as_array().unwrap().len(), 2);
     let bytes = fs::read(&target).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
-    assert!(text.starts_with("Authored prefix\r\n"));
-    assert!(text.ends_with("Authored suffix\r\n"));
+    assert!(text.starts_with("Authored prefix\r\n") && text.ends_with("Authored suffix\r\n"));
     assert!(text.contains("[cs-attempt-one](assessments/one.md)"));
     assert!(text.contains("unrecorded | unassessed"));
-    let repeated = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
-    assert_eq!(repeated["valid"], true);
-    assert_eq!(repeated["repaired"], false);
-    assert_eq!(repeated["changed_paths"], json!([]));
-    assert_eq!(fs::read(&target).unwrap(), bytes);
+    let repeated = client.repair();
     assert_eq!(
-        client.call("validate", json!({"as_of":"2026-01-10"}))["valid"],
-        true
+        (
+            &repeated["valid"],
+            &repeated["repaired"],
+            &repeated["changed_paths"]
+        ),
+        (&json!(true), &json!(false), &json!([]))
     );
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(client.check()["valid"], true);
     assert_eq!(
         client.call("due_reviews", json!({"as_of":"2026-01-10"}))["data"]["reviews"]
             .as_array()
@@ -559,9 +527,7 @@ fn repair_preserves_and_is_idempotent() {
             .len(),
         2
     );
-    for (path, original) in source_paths(root.path()).iter().zip(sources) {
-        assert_eq!(fs::read(path).unwrap(), original);
-    }
+    assert_snapshot(&sources);
     assert_eq!(
         fs::read_to_string(root.path().join(".git/config")).unwrap(),
         "protected Git metadata\n"
@@ -592,16 +558,10 @@ fn refuse_ambiguous_targets_and_root_override() {
         let target = root.path().join("subjects/cs/progress.md");
         fs::write(&target, content).unwrap();
         let mut client = Client::new(root.path());
-        let result = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let result = client.repair();
         assert_eq!(result["valid"], false);
         assert_eq!(fs::read_to_string(&target).unwrap(), content);
-        assert!(
-            result["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"] == "generated.markers")
-        );
+        assert!(has_rule(&result, "generated.markers"));
         assert!(!root.path().join("subjects/README.md").exists());
         let response = client.request("tools/call", json!({"name":"learning_command","arguments":{"args":["validate","--repair","--as-of","2026-01-10"],"cwd":"../../"}}));
         assert!(response.get("error").is_some() || response["result"]["isError"] == true);
@@ -620,22 +580,12 @@ fn refuse_generated_target_directories_before_any_write() {
         let root = checkout();
         seed(root.path());
         fs::create_dir(root.path().join(reserved)).unwrap();
-        let sources: Vec<_> = source_paths(root.path())
-            .iter()
-            .map(fs::read)
-            .collect::<Result<_, _>>()
-            .unwrap();
+        let sources = snapshot_files(root.path(), &[]);
         let mut client = Client::new(root.path());
-        let result = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let result = client.repair();
         assert_eq!(result["valid"], false);
         assert_eq!(result["changed_paths"], json!([]));
-        assert!(
-            result["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"] == "generated.type")
-        );
+        assert!(has_rule(&result, "generated.type"));
         for target in ["subjects/README.md", "subjects/cs/progress.md"] {
             if target == reserved {
                 assert!(root.path().join(target).is_dir());
@@ -643,9 +593,7 @@ fn refuse_generated_target_directories_before_any_write() {
                 assert!(!root.path().join(target).exists());
             }
         }
-        for (path, original) in source_paths(root.path()).iter().zip(sources) {
-            assert_eq!(fs::read(path).unwrap(), original);
-        }
+        assert_snapshot(&sources);
         assert!(!root.path().join("subjects/.learning-mcp.lock").exists());
     }
 }
@@ -895,55 +843,29 @@ fn reject_cross_subject_evidence_without_writes() {
             }
         };
         write(root.path(), "subjects/cs/topics/shared.md", &detail);
-        let mut paths = source_paths(root.path());
-        paths.extend(
-            [
-                "subjects/branch/overview.md",
-                "subjects/branch/assessments/one.md",
-                "subjects/cs/topics/shared.md",
-                "subjects/README.md",
-                "subjects/cs/progress.md",
-                "subjects/branch/progress.md",
-            ]
-            .map(|p| root.path().join(p)),
-        );
+        let mut extra = vec![
+            "subjects/branch/overview.md",
+            "subjects/branch/assessments/one.md",
+            "subjects/cs/topics/shared.md",
+            "subjects/README.md",
+            "subjects/cs/progress.md",
+            "subjects/branch/progress.md",
+        ];
         if case != "judgment" {
-            paths.push(root.path().join("subjects/cs/assessments/local.md"));
+            extra.push("subjects/cs/assessments/local.md");
         }
-        let snapshots: Vec<_> = paths
-            .into_iter()
-            .map(|p| {
-                let b = fs::read(&p).unwrap();
-                (p, b)
-            })
-            .collect();
-        let check = client.call("validate", json!({"as_of":"2026-01-10"}));
-        let repair = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let snapshots = snapshot_files(root.path(), &extra);
+        let check = client.check();
+        let repair = client.repair();
         assert_eq!(check["valid"], false, "{case}: {check}");
         assert_eq!(check["issues"], repair["issues"]);
         assert_eq!(repair["changed_paths"], json!([]));
-        assert!(
-            check["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"] == "topic.ownership"),
-            "{check}"
-        );
-        assert!(
-            check["issues"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["rule"] == expected),
-            "{case}: {check}"
-        );
-        let discovery = client.call("list_subjects", json!({"as_of":"2026-01-10"}));
+        assert!(has_rule(&check, "topic.ownership"), "{check}");
+        assert!(has_rule(&check, expected), "{case}: {check}");
+        let discovery = client.subjects();
         assert!(discovery.get("data").is_none());
         assert!(!discovery["issues"].as_array().unwrap().is_empty());
-        for (path, bytes) in snapshots {
-            assert_eq!(fs::read(path).unwrap(), bytes);
-        }
+        assert_snapshot(&snapshots);
         assert!(!root.path().join("subjects/.learning-mcp.lock").exists());
         assert_eq!(
             fs::read_to_string(root.path().join(".git/config")).unwrap(),

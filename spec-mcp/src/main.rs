@@ -1,5 +1,8 @@
 use clap::Parser;
-use rmcp::{ServiceExt, handler::server::wrapper::Parameters, tool, transport::stdio};
+use cmd_mcp::{
+    DirectCliServer, LoopbackPolicy, ServerTransportArgs, ToolMode, serve_mcp, validate_bind,
+};
+use rmcp::{handler::server::wrapper::Parameters, tool};
 
 #[derive(Parser)]
 #[command(
@@ -7,12 +10,8 @@ use rmcp::{ServiceExt, handler::server::wrapper::Parameters, tool, transport::st
     about = "MCP wrapper for spec-cli; begin with spec_command args=['--help']"
 )]
 struct Cli {
-    /// Tool interface: direct exposes spec_command; codemode exposes typed semantic tools.
-    #[arg(long = "tool-mode", value_enum, default_value_t = cmd_mcp::ToolMode::Direct)]
-    tool_mode: cmd_mcp::ToolMode,
-    /// Numeric loopback HTTP bind; defaults to stdio.
-    #[arg(long, value_name = "HOST:PORT", default_missing_value = "127.0.0.1:8080", num_args = 0..=1)]
-    bind: Option<String>,
+    #[command(flatten)]
+    transport: ServerTransportArgs,
     /// Immutable repository authorization identities.
     #[arg(long)]
     allow_repo: Vec<String>,
@@ -192,91 +191,49 @@ impl CodemodeServer {
         self.run(vec!["setup".into()], r.cwd, ctx).await
     }
 }
-#[derive(Clone)]
-struct Server {
-    cli: cmd_mcp::CliWrapper,
-}
-#[rmcp::tool_router(server_handler)]
-impl Server {
-    #[tool(
-        description = "Run the Spec CLI with literal args. Start with args=['--help']; run spec-auth or task-auth for complete guides, and reconcile only when explicitly requested by the user. Startup authorization is pinned. Validate repairs generated surfaces; setup writes only activation."
-    )]
-    async fn spec_command(
-        &self,
-        Parameters(request): Parameters<cmd_mcp::CliCommandRequest>,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> String {
-        self.cli
-            .run_cancellable(
-                &request.args,
-                cmd_mcp::progress_reporter(ctx.peer.clone(), ctx.meta.get_progress_token()),
-                ctx.ct.clone(),
-            )
-            .await
-    }
-}
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Some(bind) = &cli.bind {
-        let address: std::net::SocketAddr = bind
-            .parse()
-            .map_err(|_| anyhow::anyhow!("HTTP bind address must be numeric: {bind}"))?;
-        anyhow::ensure!(
-            address.ip().is_loopback(),
-            "refusing to expose spec-mcp over non-loopback HTTP bind address {bind}"
-        );
-    }
+    validate_bind(
+        cli.transport.bind.as_deref(),
+        LoopbackPolicy::Always,
+        "spec-mcp",
+    )?;
     let allowed =
         git_support::normalize_allowed_repos(cli.allow_repo).map_err(anyhow::Error::msg)?;
     let args = allowed
         .into_iter()
         .flat_map(|identity| ["--allow-repo".to_owned(), identity.to_string()])
         .collect();
-    let wrapper = cmd_mcp::CliWrapper::new(
+    let mut wrapper = cmd_mcp::CliWrapper::new(
         "spec-cli",
         args,
         vec!["--bind", "--allow-repo", "--timeout-seconds", "--tool-mode"],
         std::time::Duration::from_secs(cli.timeout_seconds),
         "spec-mcp",
     )?;
-    let wrapper = if cli.tool_mode == cmd_mcp::ToolMode::Codemode {
-        wrapper.with_json_output()
-    } else {
-        wrapper
-    };
+    if cli.transport.tool_mode == ToolMode::Codemode {
+        wrapper = wrapper.with_json_output();
+    }
     wrapper.check_configuration().await?;
-    match (cli.tool_mode, cli.bind) {
-        (cmd_mcp::ToolMode::Direct, Some(bind)) => {
-            cmd_mcp::serve_http(&bind, "spec_mcp", move || {
-                Ok(Server {
-                    cli: wrapper.clone(),
-                })
-            })
-            .await?
+    match cli.transport.tool_mode {
+        ToolMode::Direct => {
+            let server = DirectCliServer::new(
+                "spec-mcp",
+                env!("CARGO_PKG_VERSION"),
+                "spec_command",
+                "Run the Spec CLI with literal args. Start with args=['--help']; run spec-auth or task-auth for complete guides, and reconcile only when explicitly requested by the user. Startup authorization is pinned. Validate repairs generated surfaces; setup writes only activation.",
+                wrapper,
+            );
+            serve_mcp(cli.transport.bind, "spec_mcp", server).await
         }
-        (cmd_mcp::ToolMode::Codemode, Some(bind)) => {
-            cmd_mcp::serve_http(&bind, "spec_mcp", move || {
-                Ok(CodemodeServer {
-                    cli: wrapper.clone(),
-                })
-            })
-            .await?
-        }
-        (cmd_mcp::ToolMode::Direct, None) => {
-            Server { cli: wrapper }
-                .serve(stdio())
-                .await?
-                .waiting()
-                .await?;
-        }
-        (cmd_mcp::ToolMode::Codemode, None) => {
-            CodemodeServer { cli: wrapper }
-                .serve(stdio())
-                .await?
-                .waiting()
-                .await?;
+        ToolMode::Codemode => {
+            serve_mcp(
+                cli.transport.bind,
+                "spec_mcp",
+                CodemodeServer { cli: wrapper },
+            )
+            .await
         }
     }
-    Ok(())
 }

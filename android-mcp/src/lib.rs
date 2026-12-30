@@ -1,6 +1,6 @@
 use clap::Parser;
-use cmd_mcp::{COMMAND_TIMEOUT, CliWrapper, parse_timeout_seconds, serve_http};
-use rmcp::{ServiceExt, handler::server::wrapper::Parameters, tool, transport::stdio};
+use cmd_mcp::{COMMAND_TIMEOUT, CliWrapper, parse_timeout_seconds, serve_mcp};
+use rmcp::{handler::server::wrapper::Parameters, tool};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -80,12 +80,7 @@ pub async fn serve() -> anyhow::Result<()> {
         cli,
         tool_mode: daemon.tool_mode,
     };
-    if let Some(bind) = daemon.bind {
-        serve_http(&bind, "android-mcp", move || Ok(server.clone())).await?;
-    } else {
-        server.serve(stdio()).await?.waiting().await?;
-    }
-    Ok(())
+    serve_mcp(daemon.bind, "android-mcp", server).await
 }
 
 fn executable(path: &Path) -> bool {

@@ -1,4 +1,5 @@
 mod authorization;
+mod config;
 mod handler;
 mod local_ops;
 mod rebase;

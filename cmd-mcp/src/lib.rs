@@ -1,8 +1,5 @@
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
 use rmcp::{
-    RoleServer, ServerHandler,
+    RoleServer,
     model::{ProgressNotificationParam, ProgressToken},
     service::Peer,
 };
@@ -23,7 +20,11 @@ mod http;
 pub use cli_cancel::{cancellable_cli, cli_cancelled};
 pub use http::apply_request_policy;
 mod output;
+mod rest_catalog;
+#[cfg(feature = "rest")]
+mod rest_http;
 mod rest_tools;
+mod server;
 pub use cli_args::{CatalogArgs, add_cli_examples, query_values};
 pub use cli_wrapper::{CliCommandRequest, CliWrapper, emit_cli_output, inherited_directory};
 pub use command_output::{run_cmd, run_cmd_with_stdin};
@@ -33,9 +34,23 @@ pub use output::{
     serialize_json_execution, serialize_json_value, serialize_structured,
     serialize_structured_error,
 };
+pub use rest_catalog::{
+    CatalogQuery, CatalogSummaryRow, decimal_in_range, filter_and_paginate_catalog,
+};
+#[cfg(feature = "rest")]
+pub use rest_http::{
+    build_fixed_origin_client, is_json_media_type, parse_bare_https_origin,
+    read_bounded_json_response, read_bounded_tail, redact_json_secrets, response_media_type,
+    validate_api_token,
+};
 pub use rest_tools::{
     ResolvedRestGet, RestEndpointParam, RestEndpointToolSpec, RestToolEntry, RestToolRegistry,
     extract_path_params,
+};
+pub use server::{
+    DirectCliServer, LoopbackPolicy, RestCodemodeServer, RestDaemonSpec, ServerTransportArgs,
+    serve_cli_or_rest_codemode, serve_http, serve_http_with_shutdown, serve_mcp, serve_rest_daemon,
+    validate_bind,
 };
 
 /// Select `--tool-mode <direct|codemode>` to control tool presentation.
@@ -479,77 +494,4 @@ pub async fn run_cmd_bounded_with_stdin(
     stdin_bytes: &[u8],
 ) -> Result<BoundedCommandOutput, String> {
     run_bounded_capture(cmd, tool_name, timeout, max_bytes, Some(stdin_bytes)).await
-}
-
-/// Serves an MCP server over Streamable HTTP on the given `host:port`.
-///
-/// This uses rmcp's [`StreamableHttpService`] mounted on an [axum] router at `/mcp`,
-/// following the same pattern as the official rmcp
-/// [Streamable HTTP transport documentation](https://docs.rs/rmcp/3.12.0/rmcp/transport/streamable_http_server/index.html).
-///
-/// - `bind_addr` — The `host:port` to bind the TCP listener to (e.g., `"0.0.0.0:9090"`).
-/// - `server_name` — Used for log messages (e.g., `"git_mcp"`).
-/// - `factory` — Called once per connecting session to create a fresh server instance.
-///   See rmcp's [`LocalSessionManager`] for how sessions are tracked in memory.
-///
-/// The server shuts down gracefully on Ctrl+C using a [`CancellationToken`](tokio_util::sync::CancellationToken).
-/// HTTP requests pass through the shared Host/Origin policy: Host must be
-/// `localhost`, the exact case-insensitive `host.docker.internal` alias, or a
-/// numeric IP literal, and any Origin header is rejected.
-pub async fn serve_http<S, F>(bind_addr: &str, server_name: &str, factory: F) -> anyhow::Result<()>
-where
-    S: ServerHandler + Send + 'static,
-    F: Fn() -> Result<S, std::io::Error> + Send + Sync + 'static,
-{
-    serve_http_with_shutdown(bind_addr, server_name, factory, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
-}
-
-/// Serves an MCP server over Streamable HTTP with a caller-provided shutdown signal.
-///
-/// The signal runs before the transport cancellation token is cancelled, allowing
-/// callers to stop domain-owned work before HTTP begins draining active requests.
-/// The shared router policy accepts only `localhost`, the exact case-insensitive
-/// `host.docker.internal` alias, or a numeric-IP Host value, and rejects every
-/// request carrying an Origin header. These checks are defense-in-depth, not
-/// authentication.
-pub async fn serve_http_with_shutdown<S, F, Shutdown>(
-    bind_addr: &str,
-    server_name: &str,
-    factory: F,
-    shutdown_signal: Shutdown,
-) -> anyhow::Result<()>
-where
-    S: ServerHandler + Send + 'static,
-    F: Fn() -> Result<S, std::io::Error> + Send + Sync + 'static,
-    Shutdown: Future<Output = ()> + Send + 'static,
-{
-    let ct = tokio_util::sync::CancellationToken::new();
-
-    // RMCP's built-in allowed-host set is loopback-only. Keep it disabled so
-    // explicit numeric non-loopback and wildcard binds continue to work; the
-    // shared Axum middleware below replaces it with the Host/Origin policy
-    // before any request reaches the MCP service.
-    let config = StreamableHttpServerConfig::default()
-        .with_cancellation_token(ct.child_token())
-        .disable_allowed_hosts();
-
-    let service =
-        StreamableHttpService::new(factory, Arc::new(LocalSessionManager::default()), config);
-
-    let router = apply_request_policy(axum::Router::new().nest_service("/mcp", service));
-
-    let tcp_listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    eprintln!("{}: listening on http://{}/mcp", server_name, bind_addr);
-
-    axum::serve(tcp_listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown_signal.await;
-            ct.cancel();
-        })
-        .await?;
-
-    Ok(())
 }

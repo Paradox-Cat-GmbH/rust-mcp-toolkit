@@ -184,22 +184,8 @@ pub(crate) fn rest_tool_registry() -> cmd_mcp::RestToolRegistry {
     cmd_mcp::RestToolRegistry::build("gerrit", specs)
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    search: Option<String>,
-    category: Option<String>,
-    /// Exact template alone, including placeholders.
-    path: Option<String>,
-    offset: Option<usize>,
-    /// Default 20, range 1..50.
-    limit: Option<usize>,
-}
-
 fn number(value: &str, min: u64, max: u64) -> bool {
-    !value.is_empty()
-        && value.bytes().all(|b| b.is_ascii_digit())
-        && value.parse::<u64>().is_ok_and(|n| (min..=max).contains(&n))
+    cmd_mcp::decimal_in_range(value, min, max)
 }
 
 fn safe_name(value: &str) -> bool {
@@ -359,13 +345,9 @@ fn example(e: &Endpoint) -> Value {
     value
 }
 
-pub(crate) fn respond(request: Request) -> Result<Value, String> {
-    if let Some(path) = request.path {
-        if request.search.is_some()
-            || request.category.is_some()
-            || request.offset.is_some()
-            || request.limit.is_some()
-        {
+pub(crate) fn respond(request: cmd_mcp::CatalogQuery) -> Result<Value, String> {
+    if let Some(path) = request.path.as_deref() {
+        if request.has_list_filters() {
             return Err("Use exact path alone, or search/category with offset/limit".into());
         }
         let e = ENDPOINTS
@@ -376,50 +358,25 @@ pub(crate) fn respond(request: Request) -> Result<Value, String> {
             json!({"source":SOURCE,"reference_kind":REFERENCE,"endpoint":{"path":e.path,"method":"GET","category":e.category,"summary":e.summary,"query_parameters":e.query,"reference":format!("https://gerrit-review.googlesource.com/Documentation/{}",e.reference),"example":example(e)},"guidance":GUIDANCE}),
         );
     }
-    if request.search.is_none()
-        && request.category.is_none()
-        && request.offset.is_none()
-        && request.limit.is_none()
-    {
+    if request.is_overview() {
         return Ok(
             json!({"source":SOURCE,"reference_kind":REFERENCE,"endpoint_count":ENDPOINTS.len(),"categories":CATEGORIES,"security":"Exact GET route/query allowlist, fixed HTTPS origin and startup Basic auth via /a/. No writes, plugins, caller credentials/headers/body/method, redirects, proxies or downloads. Verified TLS. Loopback MCP HTTP is unauthenticated; local clients share credentials.","usage":[{"category":"files","limit":2},{"search":"comments"},{"path":"/changes/"}],"get_example":{"path":"/config/server/version"},"guidance":GUIDANCE,"limits":"16 MiB raw/rendered results; explicit incomplete redacted errors on overflow. Deadline default 300 seconds, range 1..1800. No automatic pagination or link fetching."}),
         );
     }
-    let limit = request.limit.unwrap_or(20);
-    let category = request.category.map(|value| value.to_ascii_lowercase());
-    if !(1..=50).contains(&limit)
-        || request.search.as_ref().is_some_and(|s| s.len() > 256)
-        || category
-            .as_ref()
-            .is_some_and(|c| !CATEGORIES.contains(&c.as_str()))
-    {
-        return Err(
-            "Invalid category/search/limit; limit must be 1..50 and search at most 256 bytes"
-                .into(),
-        );
-    }
-    let search = request.search.unwrap_or_default().to_lowercase();
-    let entries: Vec<_> = ENDPOINTS
+    let rows: Vec<_> = ENDPOINTS
         .iter()
-        .filter(|e| {
-            category.as_ref().is_none_or(|c| c == e.category)
-                && format!("{} {} {}", e.path, e.category, e.summary)
-                    .to_lowercase()
-                    .contains(&search)
+        .map(|e| cmd_mcp::CatalogSummaryRow {
+            path: e.path,
+            category: e.category,
+            summary: e.summary,
         })
         .collect();
-    let offset = request.offset.unwrap_or(0);
-    if offset > entries.len() {
-        return Err("offset exceeds matching endpoint count".into());
-    }
-    let page: Vec<_> = entries
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(|e| json!({"path":e.path,"category":e.category,"summary":e.summary}))
-        .collect();
-    let next = offset + page.len();
-    Ok(
-        json!({"source":SOURCE,"total":entries.len(),"offset":offset,"endpoints":page,"next_offset":if next < entries.len() { Some(next) } else { None }}),
+    cmd_mcp::filter_and_paginate_catalog(
+        &rows,
+        &request,
+        Some(CATEGORIES),
+        true,
+        Some(SOURCE),
+        "Invalid category/search/limit; limit must be 1..50 and search at most 256 bytes",
     )
 }

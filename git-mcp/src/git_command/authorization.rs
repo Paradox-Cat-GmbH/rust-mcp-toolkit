@@ -1,3 +1,4 @@
+use super::config::GitConfig;
 use super::{LeasedPush, is_safe_configured_remote_name};
 use cmd_mcp::{BoundedCommandOutput, run_cmd_bounded};
 use git_support::{RepoIdentity, parse_origin};
@@ -66,44 +67,13 @@ pub(crate) async fn checked_preflight_git_stdout(
     Ok(output.stdout)
 }
 
-async fn read_optional_git_config_values(
-    cwd: Option<&Path>,
-    key: &str,
-    description: &str,
-    timeout: Duration,
-) -> Result<Option<Vec<String>>, String> {
-    let resolve_description = format!("resolve {description}");
-    let output = run_preflight_git(
-        cwd,
-        &["config", "--null", "--get-all", key],
-        &resolve_description,
-        timeout,
-    )
-    .await?;
-    if !output.success {
-        // A missing key is an empty native failure; diagnostics or any output
-        // mean Git failed for another reason and must not be treated as absent.
-        if output.stdout.is_empty() && output.stderr.is_empty() {
-            return Ok(None);
-        }
-        return Err(failed_preflight_git_output(&output, &resolve_description));
-    }
-
-    let values = output.stdout.strip_suffix('\0').ok_or_else(|| {
-        format!("Failed to resolve {description}: malformed NUL-delimited config output")
-    })?;
-    Ok(Some(values.split('\0').map(str::to_string).collect()))
-}
-
 pub(crate) async fn check_configured_push_refspecs(
-    cwd: Option<&Path>,
+    config: &GitConfig<'_>,
     remote: &str,
-    timeout: Duration,
 ) -> Result<(), String> {
     let key = format!("remote.{remote}.push");
     let description = format!("configured push refspecs for remote {remote}");
-    let Some(refspecs) = read_optional_git_config_values(cwd, &key, &description, timeout).await?
-    else {
+    let Some(refspecs) = config.values(&key, &description).await? else {
         return Ok(());
     };
 
@@ -130,31 +100,14 @@ fn require_nonempty_remote_urls(
 }
 
 pub(crate) async fn read_git_config(
-    cwd: Option<&Path>,
+    config: &GitConfig<'_>,
     key: &str,
     description: &str,
-    timeout: Duration,
 ) -> Result<String, String> {
-    read_optional_git_config(cwd, key, description, timeout)
+    config
+        .optional(key, description)
         .await?
         .ok_or_else(|| format!("Failed to resolve {description}"))
-}
-
-pub(crate) async fn read_optional_git_config(
-    cwd: Option<&Path>,
-    key: &str,
-    description: &str,
-    timeout: Duration,
-) -> Result<Option<String>, String> {
-    let value = read_optional_git_config_values(cwd, key, description, timeout)
-        .await?
-        .and_then(|mut values| values.pop());
-    if value.as_ref().is_some_and(String::is_empty) {
-        return Err(format!(
-            "Failed to resolve {description}: configured value is empty"
-        ));
-    }
-    Ok(value)
 }
 
 fn transfer_remote_argument<'a>(
@@ -261,6 +214,7 @@ pub(crate) async fn current_branch_name(
 }
 
 pub(crate) async fn effective_transfer_remote(
+    config: &GitConfig<'_>,
     cwd: Option<&Path>,
     command: &str,
     args: &[String],
@@ -280,9 +234,7 @@ pub(crate) async fn effective_transfer_remote(
 
     let remote = if command == "fetch" {
         match branch_remote {
-            Some(key) => {
-                read_optional_git_config(cwd, &key, "current branch remote", timeout).await?
-            }
+            Some(key) => config.optional(&key, "current branch remote").await?,
             None => None,
         }
     } else {
@@ -292,21 +244,19 @@ pub(crate) async fn effective_transfer_remote(
             Some(format!("branch.{branch}.pushRemote"))
         };
         let push_remote = match push_remote {
-            Some(key) => read_optional_git_config(cwd, &key, "branch push remote", timeout).await?,
+            Some(key) => config.optional(&key, "branch push remote").await?,
             None => None,
         };
         if push_remote.is_some() {
             push_remote
-        } else if let Some(remote) =
-            read_optional_git_config(cwd, "remote.pushDefault", "default push remote", timeout)
-                .await?
+        } else if let Some(remote) = config
+            .optional("remote.pushDefault", "default push remote")
+            .await?
         {
             Some(remote)
         } else {
             match branch_remote {
-                Some(key) => {
-                    read_optional_git_config(cwd, &key, "current branch remote", timeout).await?
-                }
+                Some(key) => config.optional(&key, "current branch remote").await?,
                 None => None,
             }
         }
@@ -327,6 +277,7 @@ struct RemoteRepositoryIdentities {
 }
 
 async fn github_repositories_for_remote(
+    config: &GitConfig<'_>,
     cwd: Option<&Path>,
     remote: &str,
     direction: RemoteDirection,
@@ -334,7 +285,8 @@ async fn github_repositories_for_remote(
 ) -> Result<RemoteRepositoryIdentities, String> {
     let url_key = format!("remote.{remote}.url");
     let urls = require_nonempty_remote_urls(
-        read_optional_git_config_values(cwd, &url_key, "configured git remote", timeout)
+        config
+            .values(&url_key, "configured git remote")
             .await?
             .ok_or_else(|| {
                 "Failed to resolve configured git remote: no configured value".to_string()
@@ -344,13 +296,9 @@ async fn github_repositories_for_remote(
 
     let configured_urls = if matches!(direction, RemoteDirection::Push) {
         let pushurl_key = format!("remote.{remote}.pushurl");
-        match read_optional_git_config_values(
-            cwd,
-            &pushurl_key,
-            "configured git push remote",
-            timeout,
-        )
-        .await?
+        match config
+            .values(&pushurl_key, "configured git push remote")
+            .await?
         {
             Some(pushurls) => require_nonempty_remote_urls(pushurls, "configured git push remote")?,
             None => urls,
@@ -443,6 +391,32 @@ pub(crate) async fn require_allowed_remote(
     timeout: Duration,
     operation: &str,
 ) -> Result<(), String> {
+    let config = GitConfig::new(cwd, timeout);
+    require_allowed_remote_with_config(
+        &config,
+        cwd,
+        remote,
+        allowed_repos,
+        direction,
+        timeout,
+        operation,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the request-scoped config complements the existing remote authorization context"
+)]
+pub(crate) async fn require_allowed_remote_with_config(
+    config: &GitConfig<'_>,
+    cwd: Option<&Path>,
+    remote: &str,
+    allowed_repos: &[RepoIdentity],
+    direction: RemoteDirection,
+    timeout: Duration,
+    operation: &str,
+) -> Result<(), String> {
     if allowed_repos.is_empty() {
         return Err(
             "Blocked git write command because no repositories were allowed with --allow-repo"
@@ -461,7 +435,8 @@ pub(crate) async fn require_allowed_remote(
         ));
     }
 
-    let repositories = github_repositories_for_remote(cwd, remote, direction, timeout).await?;
+    let repositories =
+        github_repositories_for_remote(config, cwd, remote, direction, timeout).await?;
     let mut distinct_repos = Vec::new();
     for repo in repositories
         .configured
@@ -532,9 +507,11 @@ pub(crate) async fn require_fetch_authorized_repository(
         ));
     }
 
+    let config = GitConfig::new(cwd, timeout);
     let mut last_error = None;
     for remote in remotes {
-        match require_allowed_remote(
+        match require_allowed_remote_with_config(
+            &config,
             cwd,
             &remote,
             allowed_repos,

@@ -34,19 +34,19 @@ XSSI JSON with the Gerrit magic line and LF/CRLF, and plain JSON, SHALL be decod
 - **WHEN** a client executes supported catalog examples and paged reads with raw project/file identifiers and query strings
 - **THEN** one authenticated fixed-origin HTTPS GET is emitted per call, identifiers and query values are encoded once, pagination metadata is preserved and known credentials are redacted
 - **Implementation:** [`Gerrit::value`](../../gerrit-rest-mcp/src/rest.rs), [`authorize_get`](../../gerrit-rest-mcp/src/catalog.rs)
-- **Tests:** [`allowed_reads_and_encoding`](../../gerrit-rest-mcp/tests/e2e.rs), [`credential_byte_boundaries`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`allowed_reads_and_encoding`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`credential_byte_boundaries`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (GERRIT-001-b) Rejection before network
 - **WHEN** callers use the registered `gerrit_command` adapter with unsafe routes, path identifiers, query options, pagination or method/header/body/credential/download overrides
 - **THEN** each request returns an error before backend HTTP and the fixture records no requests
 - **Implementation:** [`GetRequest`](../../gerrit-rest-mcp/src/lib.rs), [`authorize_get`](../../gerrit-rest-mcp/src/catalog.rs)
-- **Tests:** [`rejection_before_network`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`rejection_before_network`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (GERRIT-001-c) Transport framing and secrets
 - **WHEN** responses use XSSI/plain JSON, echo raw or escaped credentials, collide redacted keys, redirect, return invalid/private bodies, truncate/stall or use untrusted certificates/hostnames
 - **THEN** valid framing decodes, known credential representations are withheld, redaction collisions and invalid responses return explicit errors, and redirects/unverified TLS are not followed
 - **Implementation:** [`Gerrit`](../../gerrit-rest-mcp/src/rest.rs), [`Server::get`](../../gerrit-rest-mcp/src/lib.rs)
-- **Tests:** [`transport_framing_and_secrets`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`transport_framing_and_secrets`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: GERRIT-002 Offline catalog
 
@@ -56,7 +56,7 @@ In direct mode the server SHALL expose exactly `gerrit_command`, forwarding lite
 - **WHEN** an unconfigured client discovers tools and requests overview, filtered/paged summaries, exact details or invalid modes
 - **THEN** all nine supported routes are discoverable without a site/credentials, valid pages are bounded, invalid inputs fail and GET remains disabled
 - **Implementation:** [`respond`](../../gerrit-rest-mcp/src/catalog.rs), [`main`](../../gerrit-rest-mcp/src/main.rs)
-- **Tests:** [`progressive_offline_discovery`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`progressive_offline_discovery`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: GERRIT-003 Complete bounded output
 
@@ -68,7 +68,7 @@ Native stdout SHALL carry those YAML values; in direct mode MCP SHALL present re
 - **WHEN** a remote result contains long Unicode strings and result arrays
 - **THEN** complete readable values are returned under data from one request without refetching
 - **Implementation:** [`Server::get`](../../gerrit-rest-mcp/src/lib.rs), [`serialize_cli_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_readable_payloads`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`complete_readable_payloads`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (GERRIT-003-b) Overflow and interrupted tails
 - **WHEN** raw or formatted content exceeds 16 MiB, including raw overflows followed by EOF, disconnect or deadline expiry
@@ -84,13 +84,13 @@ Default MCP stdio and optional loopback-only unauthenticated Streamable HTTP at 
 - **WHEN** invalid CLI/origin/credential configuration is supplied, or offline mode receives invalid credential variables
 - **THEN** configured invalid modes fail secret-free before serving, and offline catalog remains available without credentials
 - **Implementation:** [`main`](../../gerrit-rest-mcp/src/main.rs), [`Gerrit::new`](../../gerrit-rest-mcp/src/rest.rs)
-- **Tests:** [`startup_validation`](../../gerrit-rest-mcp/tests/e2e.rs), [`credential_byte_boundaries`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`startup_validation`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`credential_byte_boundaries`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (GERRIT-004-b) HTTP client sessions
 - **WHEN** clients connect to loopback /mcp in direct and codemode, and a direct client closes
 - **THEN** direct clients receive the command adapter and complete CLI results and the remaining independent session stays usable; codemode exposes endpoint tools with JSON results and rejects the command, generic catalog/get and unapproved operations
 - **Implementation:** [`main`](../../gerrit-rest-mcp/src/main.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`http_client_sessions`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`http_client_sessions`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: GERRIT-005 CLI frontends
 
@@ -100,4 +100,4 @@ The package SHALL ship `gerrit-cli` beside `gerrit-rest-mcp`, exposing offline t
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials
 - **THEN** discovery works offline, native/MCP results agree, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
 - **Implementation:** [CLI and adapter](../../gerrit-rest-mcp/src/lib.rs), [Shared wrapper](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [CLI contract](../../gerrit-rest-mcp/tests/cli.rs)
+- **Tests:** [CLI contract](../../gerrit-rest-mcp/tests/integration/cli.rs)

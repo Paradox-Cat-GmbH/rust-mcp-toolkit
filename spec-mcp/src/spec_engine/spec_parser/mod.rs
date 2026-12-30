@@ -401,26 +401,12 @@ fn parse_coded_scenario_heading(
         return None;
     }
     let suffix = &code_inner[expected_prefix.len()..];
-    if suffix.is_empty()
-        || !suffix.chars().all(|c| c.is_ascii_lowercase())
-        || suffix.chars().any(|c| !c.is_ascii_lowercase())
-    {
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_lowercase()) {
         issues.push(error_issue_with_snapshot(
             RuleId::ScenarioHeading,
             relative,
             Some(line),
             format!("scenario code `({code_inner})` suffix must be lowercase `a`..`z`, `aa`..",),
-            tracker.snapshot(),
-        ));
-        return None;
-    }
-    // also ensure suffix is not empty and is lowercase
-    if suffix.chars().any(|c| !c.is_ascii_lowercase()) {
-        issues.push(error_issue_with_snapshot(
-            RuleId::ScenarioHeading,
-            relative,
-            Some(line),
-            format!("scenario code `({code_inner})` suffix must be lowercase",),
             tracker.snapshot(),
         ));
         return None;

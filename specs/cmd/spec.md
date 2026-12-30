@@ -47,19 +47,19 @@ CLI default is 300 seconds (`COMMAND_TIMEOUT`).
 - **WHEN** a server starts with a valid timeout
 - **THEN** the requested deadline is used
 - **Implementation:** [`parse_timeout_seconds`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/e2e.rs), [`transport_and_secret_protection`](../../zuul-rest-mcp/tests/e2e.rs), [`transport_framing_and_secrets`](../../gerrit-rest-mcp/tests/e2e.rs), [`real_cargo_mcp_returns_configured_timeout`](../../cargo-mcp/tests/e2e_progress_timeout.rs), [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/e2e.rs), [`uncertain_execution_is_bounded`](../../github-mcp/tests/native_attachments.rs)
+- **Tests:** [`response_limits_and_guidance`](../../jira-rest-mcp/tests/integration/e2e.rs), [`transport_and_secret_protection`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`transport_framing_and_secrets`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`real_cargo_mcp_returns_configured_timeout`](../../cargo-mcp/tests/integration/e2e_progress_timeout.rs), [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`uncertain_execution_is_bounded`](../../github-mcp/tests/integration/native_attachments.rs)
 
 #### Scenario: (CMD-001-b) Out-of-range values are rejected
 - **WHEN** a timeout is zero, greater than 1800 or overflows
 - **THEN** startup fails with the shared range diagnostic
 - **Implementation:** [`parse_timeout_seconds`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_rejects_invalid_timeout_values_at_startup`](../../cargo-mcp/tests/e2e_safety.rs)
+- **Tests:** [`real_cargo_mcp_rejects_invalid_timeout_values_at_startup`](../../cargo-mcp/tests/integration/e2e_safety.rs)
 
 #### Scenario: (CMD-001-c) Non-numeric values are rejected
 - **WHEN** a timeout is not numeric
 - **THEN** startup fails with the shared invalid-timeout diagnostic
 - **Implementation:** [`parse_timeout_seconds`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_rejects_invalid_timeout_values_at_startup`](../../cargo-mcp/tests/e2e_safety.rs)
+- **Tests:** [`real_cargo_mcp_rejects_invalid_timeout_values_at_startup`](../../cargo-mcp/tests/integration/e2e_safety.rs)
 
 ### Requirement: CMD-002 Canonical cwd resolution
 The shared `canonicalize_cwd` helper resolves an optional request `cwd` to an
@@ -76,25 +76,25 @@ current working directory when the request omits `cwd`.
 - **WHEN** a request omits cwd
 - **THEN** the command uses the server process directory
 - **Implementation:** [`canonicalize_cwd`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/e2e_cwd.rs), [`release_listing_and_discovery`](../../github-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/integration/e2e_cwd.rs), [`release_listing_and_discovery`](../../github-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (CMD-002-b) Relative cwd resolves to an absolute path
 - **WHEN** a request supplies a valid relative directory
 - **THEN** the child uses its canonical absolute path
 - **Implementation:** [`canonicalize_cwd`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/e2e_cwd.rs)
+- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/integration/e2e_cwd.rs)
 
 #### Scenario: (CMD-002-c) Invalid cwd is rejected before execution
 - **WHEN** a request supplies an unresolvable directory
 - **THEN** it fails with the shared diagnostic before spawning
 - **Implementation:** [`canonicalize_cwd`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/e2e_cwd.rs), [`real_git_mcp_isolates_rebase_state_between_linked_worktrees`](../../git-mcp/tests/e2e_rebase_lease.rs), [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_cargo_mcp_cwd_routes_child_and_rejects_invalid`](../../cargo-mcp/tests/integration/e2e_cwd.rs), [`real_git_mcp_isolates_rebase_state_between_linked_worktrees`](../../git-mcp/tests/e2e_rebase_lease.rs), [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-002-d) Effective directory falls back to the process cwd
 - **WHEN** effective-directory resolution receives no cwd
 - **THEN** it returns the canonical process directory
 - **Implementation:** [`resolve_effective_directory`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_rm_mcp_uses_linked_startup_worktree_when_cwd_is_omitted`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_rm_mcp_uses_linked_startup_worktree_when_cwd_is_omitted`](../../rm-mcp/tests/integration/e2e.rs)
 
 ### Requirement: CMD-003 CmdResult envelope and concurrent capture
 The plain-text presentation in this requirement applies in default `--tool-mode direct`; codemode presentation is governed by CMD-017.
@@ -113,31 +113,31 @@ may fail after a zero process exit.
 - **WHEN** a child exits zero after writing both streams
 - **THEN** the result contains its exit code and both complete text streams
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs)
+- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/integration/complete_output.rs), [`complete_output`](../../git-mcp/tests/integration/complete_output.rs), [`complete_output`](../../github-mcp/tests/integration/complete_output.rs)
 
 #### Scenario: (CMD-003-b) Concurrent streams do not deadlock
 - **WHEN** a child writes more than pipe capacity to both streams
 - **THEN** execution completes and both streams are captured
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs)
+- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/integration/complete_output.rs)
 
 #### Scenario: (CMD-003-c) Non-zero exit keeps stderr out of the error string
 - **WHEN** a child writes both streams and exits 42
 - **THEN** the result preserves both streams and a short exit summary
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`process_errors`](../../cmd-mcp/tests/complete_output.rs)
+- **Tests:** [`process_errors`](../../cmd-mcp/tests/integration/complete_output.rs)
 
 #### Scenario: (CMD-003-d) Spawn failure is reported
 - **WHEN** the executable cannot be spawned
 - **THEN** the result has an explicit error without an exit code
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`process_errors`](../../cmd-mcp/tests/complete_output.rs)
+- **Tests:** [`process_errors`](../../cmd-mcp/tests/integration/complete_output.rs)
 
 #### Scenario: (CMD-003-e) Failed stdout-only command preserves stdout
 - **WHEN** a child writes stdout only and exits nonzero
 - **THEN** stdout remains complete and empty stderr is omitted
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`real_cargo_mcp_fmt_check_preserves_failure_stdout`](../../cargo-mcp/tests/e2e_fmt_failure.rs)
+- **Tests:** [`real_cargo_mcp_fmt_check_preserves_failure_stdout`](../../cargo-mcp/tests/integration/e2e_fmt_failure.rs)
 
 ### Requirement: CMD-004 Complete public tool surface
 Public tools SHALL return complete redacted results for the requested operation
@@ -152,7 +152,7 @@ remote page. Intentionally scoped summary endpoints retain their scope.
 - **WHEN** a client discovers and invokes an affected command tool
 - **THEN** only the product tools are exposed and complete output is returned without inspection or reexecution
 - **Implementation:** [`CargoServer`](../../cargo-mcp/src/main.rs)
-- **Tests:** [`complete_output`](../../cargo-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/complete_output.rs)
+- **Tests:** [`complete_output`](../../cargo-mcp/tests/integration/complete_output.rs), [`complete_output`](../../git-mcp/tests/integration/complete_output.rs), [`complete_output`](../../github-mcp/tests/integration/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/integration/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/integration/complete_output.rs)
 
 ### Requirement: CMD-005 Finite response limits with tail
 Active command capture SHALL keep at most 16 MiB of combined stdout/stderr
@@ -215,7 +215,7 @@ bounds remain security controls, not presentation limits.
 - **WHEN** a command or companion-CLI result fits the 16 MiB raw capture ceiling but its direct or codemode MCP response exceeds the 16 MiB framing budget after JSON escaping and envelope overhead
 - **THEN** shared serialization returns a bounded incomplete error with available stream tails and honest exit diagnostics, fitting results remain intact, and a subsequent request succeeds on the same connection
 - **Implementation:** [bounded result serialization](../../cmd-mcp/src/output.rs), [companion CLI wrapper](../../cmd-mcp/src/cli_wrapper.rs), [OpenCode MCP adapter](../../opencode-mcp/src/mcp.rs)
-- **Tests:** [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs), [`mcp_frame_limit_bounds_escape_heavy_response_in_both_modes`](../../sonarqube-rest-mcp/tests/e2e.rs)
+- **Tests:** [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/integration/complete_output.rs), [`mcp_frame_limit_returns_incomplete_and_keeps_connection`](../../opencode-mcp/tests/e2e.rs), [`mcp_frame_limit_bounds_escape_heavy_response_in_both_modes`](../../sonarqube-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: CMD-006 Unmodified text output
 Below the safety ceiling, text SHALL NOT be split into presentation chunks,
@@ -226,7 +226,7 @@ characters and long lines SHALL survive MCP transport encoding and decoding.
 - **WHEN** a child emits long Unicode lines and escape-heavy text
 - **THEN** decoded output equals the original text without chunk markers
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs)
+- **Tests:** [`complete_concurrent_text`](../../cmd-mcp/tests/integration/complete_output.rs), [`complete_output`](../../github-mcp/tests/integration/complete_output.rs)
 
 ### Requirement: CMD-007 Nonblocking progress notifications
 Requests carrying progress tokens SHALL receive best-effort increasing progress
@@ -238,7 +238,7 @@ capture or extending the deadline. Without a token no notifications are sent.
 - **WHEN** a long-running child emits output with a progress token
 - **THEN** increasing meaningful updates arrive before the result
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`real_cargo_mcp_reports_progress_before_success`](../../cargo-mcp/tests/e2e_progress_timeout.rs)
+- **Tests:** [`real_cargo_mcp_reports_progress_before_success`](../../cargo-mcp/tests/integration/e2e_progress_timeout.rs)
 
 #### Scenario: (CMD-007-b) Stalled peer does not stall capture
 - **WHEN** delivery blocks while output is produced
@@ -263,7 +263,7 @@ Cancellation kills the direct child via kill-on-drop.
 - **WHEN** a child exceeds its deadline
 - **THEN** the result reports timed_out and includes available partial text
 - **Implementation:** [`run_cmd`](../../cmd-mcp/src/command_output.rs)
-- **Tests:** [`timeout_includes_partial_text`](../../cmd-mcp/tests/complete_output.rs), [`real_cargo_mcp_returns_configured_timeout`](../../cargo-mcp/tests/e2e_progress_timeout.rs)
+- **Tests:** [`timeout_includes_partial_text`](../../cmd-mcp/tests/integration/complete_output.rs), [`real_cargo_mcp_returns_configured_timeout`](../../cargo-mcp/tests/integration/e2e_progress_timeout.rs)
 
 #### Scenario: (CMD-008-b) Drain-phase deadline is separate
 - **WHEN** a descendant keeps a pipe open after the child exits
@@ -359,7 +359,7 @@ bind restrictions remain in force.
 - **WHEN** clients connect at /mcp
 - **THEN** they can independently drive product tools
 - **Implementation:** [`serve_http`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`http_complete_results`](../../jira-rest-mcp/tests/e2e.rs), [`http_private_sessions`](../../confluence-rest-mcp/tests/e2e.rs), [`http_client_sessions`](../../zuul-rest-mcp/tests/e2e.rs), [`http_client_sessions`](../../gerrit-rest-mcp/tests/e2e.rs)
+- **Tests:** [`http_complete_results`](../../jira-rest-mcp/tests/integration/e2e.rs), [`http_private_sessions`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`http_client_sessions`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`http_client_sessions`](../../gerrit-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-011-b) Graceful shutdown on Ctrl+C
 - **WHEN** SIGINT is received
@@ -374,7 +374,7 @@ bind restrictions remain in force.
   reaching the server handler, while localhost, the exact case-insensitive
   `host.docker.internal` alias and numeric-IP authorities can initialize sessions
 - **Implementation:** [Shared request policy](../../cmd-mcp/src/http.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`shared_http_host_and_origin_policy_precedes_session_creation`](../../cmd-mcp/tests/http_transport.rs)
+- **Tests:** [`shared_http_host_and_origin_policy_precedes_session_creation`](../../cmd-mcp/tests/integration/http_transport.rs)
 
 ### Requirement: CMD-012 Sensitive attachment diagnostics
 Native GitHub attachment-write output SHALL use its dedicated sanitized result
@@ -385,7 +385,7 @@ diagnostics. Internal protocol and diagnostic safety bounds remain separate.
 - **WHEN** a native attachment write succeeds or fails
 - **THEN** only the sanitized result is returned, never raw native diagnostics
 - **Implementation:** [`run_attachment_write`](../../github-mcp/src/attachments.rs)
-- **Tests:** [`native_attachments_on_all_writes_and_agent_discovery`](../../github-mcp/tests/native_attachments.rs), [`reports_partial_writes_and_sanitizes_native_failures`](../../github-mcp/tests/native_attachments.rs)
+- **Tests:** [`native_attachments_on_all_writes_and_agent_discovery`](../../github-mcp/tests/integration/native_attachments.rs), [`reports_partial_writes_and_sanitizes_native_failures`](../../github-mcp/tests/integration/native_attachments.rs)
 
 ### Requirement: CMD-013 Readable command responses
 This readable presentation applies in default `--tool-mode direct`; codemode is governed by CMD-017.
@@ -400,7 +400,7 @@ child output is untrusted text and may itself contain header-like lines.
 - **WHEN** a command tool returns captured stdout and stderr
 - **THEN** the response contains status metadata and raw labeled stream sections with physical newlines and exact stream text, without a JSON wrapper or arrays
 - **Implementation:** [`serialize_execution`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`raw_multiline_response`](../../cmd-mcp/tests/complete_output.rs), [`complete_output`](../../cargo-mcp/tests/complete_output.rs), [`real_cargo_readable_preview`](../../cargo-mcp/tests/complete_output.rs), [`complete_output`](../../git-mcp/tests/complete_output.rs), [`complete_output`](../../github-mcp/tests/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/complete_output.rs), [`missing_output_preserves_diagnostics`](../../ffmpeg-mcp/tests/complete_output.rs)
+- **Tests:** [`raw_multiline_response`](../../cmd-mcp/tests/integration/complete_output.rs), [`complete_output`](../../cargo-mcp/tests/integration/complete_output.rs), [`real_cargo_readable_preview`](../../cargo-mcp/tests/integration/complete_output.rs), [`complete_output`](../../git-mcp/tests/integration/complete_output.rs), [`complete_output`](../../github-mcp/tests/integration/complete_output.rs), [`complete_output`](../../gradlew-mcp/tests/integration/complete_output.rs), [`complete_output`](../../ffmpeg-mcp/tests/integration/complete_output.rs), [`missing_output_preserves_diagnostics`](../../ffmpeg-mcp/tests/integration/complete_output.rs)
 
 ### Requirement: CMD-014 Readable structured responses
 This readable YAML contract applies in default `--tool-mode direct` and to standalone CLIs; `--tool-mode codemode` is governed by CMD-017.
@@ -421,13 +421,13 @@ subject to the shared finite response ceiling.
 - **WHEN** a structured result contains nested lists, typed scalars, ambiguous strings and multiline text
 - **THEN** its readable text preserves the exact value tree and exposes normal multiline text as physical lines
 - **Implementation:** [`serialize_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/e2e.rs) (real MCP command response asserts typed structured values and physical multiline text)
+- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/integration/e2e.rs) (real MCP command response asserts typed structured values and physical multiline text)
 
 #### Scenario: (CMD-014-b) Structured tools return readable fields
 - **WHEN** clients call REST, catalog, removal, learning or specification tools
 - **THEN** returned MCP text uses readable structured fields rather than a JSON document or an encoded payload string, preserving the respective data and failure semantics
 - **Implementation:** [`serialize_structured`](../../cmd-mcp/src/output.rs), [`serialize`](../../spec-mcp/src/main.rs), [`serialize_response`](../../rm-mcp/src/rm/server.rs)
-- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/e2e.rs), [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/e2e.rs), [`attachment_mode_safety`](../../jira-rest-mcp/tests/e2e.rs), [`complete_response_output`](../../confluence-rest-mcp/tests/e2e.rs), [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/e2e.rs), [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs), [`readable_authority_text`](../../spec-mcp/tests/e2e_stdio.rs), [`complete_readable_payloads`](../../zuul-rest-mcp/tests/e2e.rs), [`progressive_offline_discovery`](../../zuul-rest-mcp/tests/e2e.rs), [`complete_readable_payloads`](../../gerrit-rest-mcp/tests/e2e.rs), [`progressive_offline_discovery`](../../gerrit-rest-mcp/tests/e2e.rs), [`discover_empty_repository`](../../learning-mcp/tests/stdio.rs)
+- **Tests:** [`complete_response_output`](../../jira-rest-mcp/tests/integration/e2e.rs), [`catalog_progressive_disclosure`](../../jira-rest-mcp/tests/integration/e2e.rs), [`attachment_mode_safety`](../../jira-rest-mcp/tests/integration/e2e.rs), [`complete_response_output`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs), [`readable_authority_text`](../../spec-mcp/tests/e2e_stdio.rs), [`complete_readable_payloads`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`progressive_offline_discovery`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`complete_readable_payloads`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`progressive_offline_discovery`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`discover_empty_repository`](../../learning-mcp/tests/stdio.rs)
 
 ### Requirement: CMD-015 CLI-first MCP adapters
 
@@ -452,55 +452,55 @@ spawn failures SHALL NOT trigger relookup or fallback.
 - **WHEN** users request top-level/subcommand help and offline discovery through native binaries
 - **THEN** native help works without credentials/network; Jira catalog discovery requires its configured OpenAPI source but no Jira credentials, while other catalogs remain offline; discovery returns complete structured values without writing repository records
 - **Implementation:** [Shared args](../../cmd-mcp/src/cli_args.rs), [CLI example](../../confluence-rest-mcp/src/bin/confluence-cli.rs)
-- **Tests:** [Confluence](../../confluence-rest-mcp/tests/cli.rs), [Jira](../../jira-rest-mcp/tests/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/cli.rs), [Zuul](../../zuul-rest-mcp/tests/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (CMD-015-b) Literal MCP forwarding
 - **WHEN** clients discover an adapter and invoke native help/discovery, unknown commands or shell-metacharacter arguments
 - **THEN** one lean args-only tool reports real CLI streams/exit codes, preserves successful native output and never interprets arguments as shell commands
 - **Implementation:** [Wrapper](../../cmd-mcp/src/cli_wrapper.rs), [Capture](../../cmd-mcp/src/output.rs)
-- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (CMD-015-c) Pinned startup configuration
 - **WHEN** requests attempt startup flag overrides, malformed schemas, oversized/NUL arguments, the configured CA file changes, or the remote Jira OpenAPI source changes after startup
 - **THEN** invalid requests fail without execution/writes and a configured adapter retains its pinned trust material and Jira document snapshot
 - **Implementation:** [Pinned CLI state](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs), [CA snapshot](../../confluence-rest-mcp/tests/e2e.rs), [Jira OpenAPI snapshot](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs), [CA snapshot](../../confluence-rest-mcp/tests/integration/e2e.rs), [Jira OpenAPI snapshot](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-015-d) Companion executable dependency
 - **WHEN** a copied production MCP binary has no eligible fixed-name companion on startup `PATH` and none beside the MCP binary
 - **THEN** startup fails with an actionable missing-companion diagnostic before serving or modifying records
 - **Implementation:** [Companion resolution](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (CMD-015-e) Cooperative writer cancellation
 - **WHEN** actual MCP cancellation notifications interrupt active native downloads or generated repair
 - **THEN** owned partial/lock/temp state is cleaned without deleting known replacements or altering authored sources, and subsequent operations remain usable
 - **Implementation:** [Cooperative lifecycle](../../cmd-mcp/src/cli_cancel.rs), [Repair cleanup](../../learning-mcp/src/storage.rs), [Download cleanup](../../jira-rest-mcp/src/download.rs)
-- **Tests:** [Download cancellation](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [Download cancellation](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-015-f) Dropped callers and parent deadlines
 - **WHEN** the actual wrapper caller future is dropped or its independent process deadline expires while a native writer remains active
 - **THEN** cooperative cancellation removes the owned partial destination, returns an honest timeout for the deadline case without forced termination when responsive, and leaves subsequent commands usable
 - **Implementation:** [Execution ownership](../../cmd-mcp/src/cli_cancel.rs), [CLI wrapper](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [External writer lifecycle](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [External writer lifecycle](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-015-g) Stable linked worktree startup
 - **WHEN** an adapter starts from a genuine linked worktree whose `.git` entry is a file and receives normal native CLI requests
 - **THEN** requests run with that exact linked-worktree startup root while the args-only schema and pinned startup options remain unchanged
 - **Implementation:** [Pinned CLI working directory](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Confluence](../../confluence-rest-mcp/tests/cli.rs), [Jira](../../jira-rest-mcp/tests/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/cli.rs), [Zuul](../../zuul-rest-mcp/tests/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (CMD-015-h) Changed startup root fails closed
 - **WHEN** the startup worktree pathname is renamed while an adapter remains alive and a client requests native help
 - **THEN** the request fails before child execution with the actionable root-change diagnostic and cannot write into or retarget to a replacement or sibling root
 - **Implementation:** [Pinned CLI working directory](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Confluence](../../confluence-rest-mcp/tests/cli.rs), [Jira](../../jira-rest-mcp/tests/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/cli.rs), [Zuul](../../zuul-rest-mcp/tests/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning](../../learning-mcp/tests/cli.rs), [Spec](../../spec-mcp/tests/cli.rs)
 
 #### Scenario: (CMD-015-i) PATH-first companion resolution
 - **WHEN** startup `PATH` contains ordered missing, unusable and eligible fixed-name candidates, or no eligible candidate
 - **THEN** selection uses the first eligible canonical regular executable on `PATH`, anchors empty/relative entries at the canonical startup cwd, and skips unusable candidates; the sibling is tried only when no `PATH` candidate qualifies, startup fails actionably if neither location has one, the selected canonical pathname remains pinned, and a selected CLI configuration failure does not retry another candidate
 - **Implementation:** [Companion resolution](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
+- **Tests:** [Confluence CLI contract](../../confluence-rest-mcp/tests/integration/cli.rs), [Jira CLI contract](../../jira-rest-mcp/tests/integration/cli.rs), [Gerrit CLI contract](../../gerrit-rest-mcp/tests/integration/cli.rs), [Zuul CLI contract](../../zuul-rest-mcp/tests/integration/cli.rs), [Learning CLI contract](../../learning-mcp/tests/cli.rs), [Spec CLI contract](../../spec-mcp/tests/cli.rs)
 
 ### Requirement: CMD-016 Sensitive caller arguments in diagnostics
 The compatibility `CallTimer::new_with_args` entry point SHALL retain its API
@@ -513,7 +513,7 @@ runner's ordinary stdout contract.
 - **WHEN** the production `cargo-mcp` stdio server receives a blocked `publish` request containing synthetic credential and private-path arguments, followed by an allowed native `build`
 - **THEN** captured server stderr contains timing metadata but not the request markers, and the native build stdout remains unchanged in the MCP result
 - **Implementation:** [`CallTimer::new_with_args`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`real_cargo_mcp_does_not_log_caller_arguments`](../../cargo-mcp/tests/e2e_safety.rs)
+- **Tests:** [`real_cargo_mcp_does_not_log_caller_arguments`](../../cargo-mcp/tests/integration/e2e_safety.rs)
 
 ### Requirement: CMD-017 Dual-mode MCP tool exposure
 
@@ -527,16 +527,16 @@ The repository-owned domain servers `rm-mcp`, `spec-mcp`, `learning-mcp`, `herdr
 - **WHEN** a client starts any server with default, explicit valid or invalid tool modes, or requests startup help
 - **THEN** direct is the default, valid modes are fixed for the server lifetime, invalid modes fail before serving, and help documents the selection without a model-callable switch or client auto-detection
 - **Implementation:** [Shared mode](../../cmd-mcp/src/lib.rs), [CLI adapter](../../cmd-mcp/src/cli_wrapper.rs), [Cargo startup](../../cargo-mcp/src/main.rs), [Jira startup](../../jira-rest-mcp/src/startup.rs)
-- **Tests:** [`tool_mode_stdio`](../../git-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_modes`](../../confluence-rest-mcp/tests/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`tool_mode_stdio`](../../git-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/integration/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/integration/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/integration/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_modes`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/integration/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CMD-017-b) Native-tool wrappers preserve command interfaces and emit JSON in codemode
 - **WHEN** a client discovers and invokes an external native-tool wrapper or the GitHub merge watch in either mode
 - **THEN** existing tools and schemas remain unchanged, and codemode returns bounded JSON command results or watch JSON without changing execution boundaries
 - **Implementation:** [Response serialization](../../cmd-mcp/src/output.rs), [Git handler](../../git-mcp/src/git_command/handler.rs), [GitHub handler](../../github-mcp/src/github/handler.rs)
-- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`tool_mode_stdio`](../../git-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/integration/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/integration/complete_output.rs), [`tool_mode_stdio`](../../git-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../github-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../cargo-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../gradlew-mcp/tests/integration/tool_mode.rs), [`tool_mode_stdio`](../../android-mcp/tests/integration/tool_mode.rs), [`startup_tool_modes_preserve_tool_and_present_results`](../../ffmpeg-mcp/tests/integration/complete_output.rs), [`tool_mode_startup_and_result_presentation`](../../blender-mcp/tests/e2e_stdio.rs)
 
 #### Scenario: (CMD-017-c) Repository-owned domain servers expose typed JSON operations and enforce identical authorization in codemode
 - **WHEN** a client discovers and invokes domain tools in either mode, including REST endpoint tools, Herdr and OpenCode typed operations, out-of-mode tools and write-gated tools without startup write authorization
 - **THEN** codemode exposes dynamic per-endpoint REST tools instead of generic catalog/get tools and typed semantic operations with directly serialized bounded JSON, retains Jira watch, omits unauthorized write-gated tools, rejects out-of-mode calls and enforces the same validation and authorization as direct mode
 - **Implementation:** [CLI adapter](../../cmd-mcp/src/cli_wrapper.rs), [Removal server](../../rm-mcp/src/rm/server.rs), [Specification server](../../spec-mcp/src/main.rs), [Learning server](../../learning-mcp/src/server.rs), [Herdr server](../../herdr-mcp/src/server.rs), [OpenCode server](../../opencode-mcp/src/mcp.rs), [Jira server](../../jira-rest-mcp/src/lib.rs), [Confluence server](../../confluence-rest-mcp/src/lib.rs)
-- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/complete_output.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_modes`](../../confluence-rest-mcp/tests/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/e2e.rs)
+- **Tests:** [`wrapper_mode_and_domain_json_responses`](../../cmd-mcp/tests/integration/complete_output.rs), [`json_escape_overflow_returns_bounded_error_with_tail`](../../cmd-mcp/tests/integration/complete_output.rs), [`mode_isolation_and_approval`](../../rm-mcp/tests/integration/tool_mode.rs), [`tool_modes_and_repository_gate`](../../spec-mcp/tests/tool_mode.rs), [`tool_modes_and_pinned_repository`](../../learning-mcp/tests/tool_mode.rs), [`tool_mode_startup_and_result_presentation`](../../herdr-mcp/tests/e2e.rs), [`tool_mode_startup_and_result_presentation`](../../opencode-mcp/tests/e2e.rs), [`tool_modes`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`tool_modes`](../../gerrit-rest-mcp/tests/integration/e2e.rs), [`tool_modes`](../../zuul-rest-mcp/tests/integration/e2e.rs), [`semantic_tool_mode_and_live_policy`](../../sonarqube-rest-mcp/tests/integration/e2e.rs), [`semantic_tool_mode_and_policies`](../../jira-rest-mcp/tests/integration/e2e.rs)

@@ -33,19 +33,19 @@ If token redaction would make two object keys identical, the complete response S
 - **WHEN** a client requests page lookup/body, CQL search, spaces, children, comments and attachment metadata with structured query values
 - **THEN** authenticated GETs reach only the configured TLS origin, preserve lookup result lists/stored content and encode query values once, with history explicitly false on content-by-ID/search
 - **Implementation:** [`Confluence::value`](../../confluence-rest-mcp/src/rest.rs), [`authorize_get`](../../confluence-rest-mcp/src/catalog.rs)
-- **Tests:** [`supported_reads_and_encoding`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`supported_reads_and_encoding`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-001-b) Policy rejections before network
 - **WHEN** callers provide unsafe/unknown routes, nonnumeric IDs, method/header/body/credential/download overrides, unknown or history/render queries, unsafe expansions, invalid pagination/version or missing CQL
 - **THEN** calls fail before any Confluence HTTP request is sent
 - **Implementation:** [`GetRequest`](../../confluence-rest-mcp/src/lib.rs), [`authorize_get`](../../confluence-rest-mcp/src/catalog.rs)
-- **Tests:** [`policy_rejections_before_network`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`policy_rejections_before_network`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-001-c) Transport secrets and response bounds
 - **WHEN** responses redirect, use untrusted certificates/hostnames, contain raw/escaped tokens or token-bearing keys that collide after redaction, fail with private error bodies, or are non-JSON/malformed/oversized/stalled/truncated
 - **THEN** redirect targets are not contacted, TLS failures are explicit, known tokens/private error bodies are withheld, colliding-key responses fail without partial success data or sensitive diagnostics, and invalid/oversized/stalled responses fail safely
 - **Implementation:** [`Confluence`](../../confluence-rest-mcp/src/rest.rs), [`Server::get`](../../confluence-rest-mcp/src/lib.rs)
-- **Tests:** [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: CONF-002 Offline progressive catalog
 
@@ -63,13 +63,13 @@ new response projections/defaults.
 - **WHEN** a catalog-only client discovers tools and requests overview and all exact endpoint templates
 - **THEN** one lean command tool routes to CLI help/catalog with complete source-labeled route/query/expansion/example guidance without credentials, distinguishing metadata identification from body retrieval, while GET is disabled
 - **Implementation:** [`respond`](../../confluence-rest-mcp/src/catalog.rs), [`main`](../../confluence-rest-mcp/src/main.rs)
-- **Tests:** [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-002-b) Filtered pagination and invalid catalog inputs
 - **WHEN** clients paginate/filter summaries or supply invalid mode/limit/search/offset/path arguments
 - **THEN** valid calls return bounded matching pages across the complete curated subset and invalid calls fail explicitly
 - **Implementation:** [`respond`](../../confluence-rest-mcp/src/catalog.rs)
-- **Tests:** [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: CONF-003 Complete response output
 
@@ -81,19 +81,19 @@ Native CLI stdout SHALL carry those YAML values; in direct mode MCP SHALL presen
 - **WHEN** a successful Unicode JSON result contains many rows or a long stored body
 - **THEN** the complete expected row array and stored-body value are returned with known secrets redacted, from one request without inspection tools
 - **Implementation:** [`Server`](../../confluence-rest-mcp/src/lib.rs), [`serialize_cli_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-003-b) Overflow returns a redacted tail
 - **WHEN** a successful remote body exceeds 16 MiB and then reaches EOF, disconnects or stalls until its deadline
 - **THEN** the result explicitly reports incompleteness and the actual failure cause, and includes the redacted tail within the serialized ceiling without another remote request
 - **Implementation:** [`Confluence::value`](../../confluence-rest-mcp/src/rest.rs), [`serialize_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/e2e.rs) (the >16 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
+- **Tests:** [`transport_secrets_and_response_bounds`](../../confluence-rest-mcp/tests/integration/e2e.rs) (the >16 MiB overflow case exercises EOF through the production CLI; interrupted-overflow variants are not exercised)
 
 #### Scenario: (CONF-003-c) Direct readable structured text
 - **WHEN** a client successfully requests a REST result or catalog page
 - **THEN** the response uses readable YAML fields and lists rather than JSON or an encoded `output` string, preserving redaction and genuine string content
 - **Implementation:** [`Server`](../../confluence-rest-mcp/src/lib.rs), [`serialize_cli_structured`](../../cmd-mcp/src/output.rs)
-- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/e2e.rs), [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`complete_response_output`](../../confluence-rest-mcp/tests/integration/e2e.rs), [`offline_progressive_catalog`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-003-d) Formatted payload overflow
 - **WHEN** a remote body fits the raw-byte ceiling but its readable structured representation exceeds the application-result ceiling
@@ -109,13 +109,13 @@ The server SHALL support default MCP stdio and loopback-only unauthenticated Str
 - **WHEN** startup receives public binds, unsafe origins, missing/invalid tokens for a configured site, invalid deadlines, CA without site or a write option
 - **THEN** startup fails without exposing the token
 - **Implementation:** [`main`](../../confluence-rest-mcp/src/main.rs), [`Confluence::new`](../../confluence-rest-mcp/src/rest.rs)
-- **Tests:** [`startup_validation`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`startup_validation`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (CONF-004-b) HTTP tools and private sessions
 - **WHEN** clients connect to loopback `/mcp` in direct and codemode
 - **THEN** direct clients receive the command adapter and complete CLI GET/catalog results in independent sessions, while codemode exposes endpoint tools with JSON results and rejects the command, generic catalog/get and unapproved operations
 - **Implementation:** [`main`](../../confluence-rest-mcp/src/main.rs), [`serve_http`](../../cmd-mcp/src/lib.rs)
-- **Tests:** [`http_private_sessions`](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [`http_private_sessions`](../../confluence-rest-mcp/tests/integration/e2e.rs)
 
 ### Requirement: CONF-005 CLI frontends
 
@@ -125,10 +125,10 @@ The package SHALL ship `confluence-cli` beside `confluence-rest-mcp`, with offli
 - **WHEN** clients use native help/catalog and the MCP command adapter without credentials
 - **THEN** discovery works offline, native/MCP results agree, malformed/oversized/NUL arguments and startup overrides fail without writes, and a companion absent from both startup `PATH` and beside the MCP binary fails startup
 - **Implementation:** [CLI and adapter](../../confluence-rest-mcp/src/lib.rs), [Shared wrapper](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [CLI contract](../../confluence-rest-mcp/tests/cli.rs)
+- **Tests:** [CLI contract](../../confluence-rest-mcp/tests/integration/cli.rs)
 
 #### Scenario: (CONF-005-b) Preserve startup CA snapshots
 - **WHEN** a configured server's original CA file changes after startup and clients execute published catalog CLI arguments
 - **THEN** the MCP adapter retains its startup TLS trust after the original CA path changes, and a direct native CLI GET preserves the exact Bearer header, redaction and complete expected structured payload
 - **Implementation:** [CLI and adapter](../../confluence-rest-mcp/src/lib.rs), [CA snapshot](../../cmd-mcp/src/cli_wrapper.rs)
-- **Tests:** [Native read and CA snapshot](../../confluence-rest-mcp/tests/e2e.rs)
+- **Tests:** [Native read and CA snapshot](../../confluence-rest-mcp/tests/integration/e2e.rs)

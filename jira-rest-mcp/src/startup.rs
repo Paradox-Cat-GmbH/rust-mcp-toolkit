@@ -158,7 +158,7 @@ async fn companion_wrappers(
     } else {
         cmd_mcp::RestToolRegistry::default()
     };
-    if daemon.tool_mode == cmd_mcp::ToolMode::Codemode {
+    if daemon.transport.tool_mode == cmd_mcp::ToolMode::Codemode {
         cli = cli.with_json_output();
     }
     let (schema_cli, cli) = if document.is_some() {
@@ -180,13 +180,11 @@ pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
         daemon.config.openapi_snapshot.is_none(),
         "--openapi-snapshot is reserved for the jira-cli companion"
     );
-    if let Some(bind) = &daemon.bind {
-        let address: std::net::SocketAddr = bind.parse()?;
-        anyhow::ensure!(
-            address.ip().is_loopback(),
-            "jira-rest-mcp HTTP is loopback-only"
-        );
-    }
+    cmd_mcp::validate_bind(
+        daemon.transport.bind.as_deref(),
+        cmd_mcp::LoopbackPolicy::Always,
+        "jira-rest-mcp",
+    )?;
     let jira = jira_client(&daemon.config)?;
     let root = if jira.is_some() && (cfg!(unix) || daemon.config.download_root.is_some()) {
         Some(super::download::open_root(
@@ -206,10 +204,10 @@ pub(super) async fn run_daemon(daemon: Daemon) -> anyhow::Result<()> {
         schema_cli,
         rest_tools,
         watches.clone(),
-        daemon.tool_mode,
+        daemon.transport.tool_mode,
         daemon.config.write,
     );
-    let serve_result = if let Some(bind) = daemon.bind {
+    let serve_result = if let Some(bind) = daemon.transport.bind {
         let shutdown_watches = watches.clone();
         serve_http_with_shutdown(
             &bind,

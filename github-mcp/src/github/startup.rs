@@ -9,22 +9,24 @@ use rmcp::{
 };
 #[cfg(unix)]
 use std::fs::File;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
 fn validate_bind_loopback(bind_addr: &str) -> anyhow::Result<()> {
-    let addr: SocketAddr = bind_addr.parse()?;
-    let is_loopback = match addr.ip() {
-        IpAddr::V4(ip) => ip.is_loopback(),
-        IpAddr::V6(ip) => ip.is_loopback(),
-    };
-    anyhow::ensure!(
-        is_loopback,
-        "refusing to expose unauthenticated github-mcp HTTP over non-loopback bind address {}",
-        bind_addr
-    );
-    Ok(())
+    // Preserve the existing parse and refusal diagnostics at the CLI boundary.
+    bind_addr.parse::<SocketAddr>()?;
+    cmd_mcp::validate_bind(
+        Some(bind_addr),
+        cmd_mcp::LoopbackPolicy::Always,
+        "github-mcp",
+    )
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "refusing to expose unauthenticated github-mcp HTTP over non-loopback bind address {}",
+            bind_addr
+        )
+    })
 }
 
 pub(crate) async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -36,7 +38,7 @@ pub(crate) async fn run(cli: Cli) -> anyhow::Result<()> {
     anyhow::ensure!(upload_root.is_dir(), "--upload-root is not a directory");
     let has_fixed_repo = fixed_repo.is_some();
     let server = GitHubServer {
-        tool_mode: cli.tool_mode,
+        tool_mode: cli.transport.tool_mode,
         write: cli.write,
         allowed_repos,
         fixed_repo,
@@ -54,7 +56,7 @@ pub(crate) async fn run(cli: Cli) -> anyhow::Result<()> {
         "github_mcp: requires gh in PATH and authenticated (gh auth login; Enterprise: gh auth login --hostname HOST or GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN; GH_TOKEN/GITHUB_TOKEN for github.com)"
     );
     let watches_for_shutdown = server.merge_watches.clone();
-    let serve_result = if let Some(bind_addr) = cli.bind {
+    let serve_result = if let Some(bind_addr) = cli.transport.bind {
         validate_bind_loopback(&bind_addr)?;
         transport::serve_http(
             &bind_addr,

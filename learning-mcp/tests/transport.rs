@@ -4,6 +4,7 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
+use crate::common::{cli_response, mcp_command, start_http};
 use rmcp::{
     ServiceExt,
     model::CallToolRequestParams,
@@ -13,23 +14,10 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 use tokio::process::Command;
-#[path = "../../cmd-mcp/tests/support/cli_response.rs"]
-mod cli_response;
-#[path = "../../cmd-mcp/tests/support/companion_path.rs"]
-mod companion_path;
 
 fn command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_learning-mcp"));
-    command
-        .env(
-            "PATH",
-            companion_path::path_with_companion(
-                env!("CARGO_BIN_EXE_learning-cli"),
-                std::env::var_os("PATH"),
-            ),
-        )
-        .kill_on_drop(true)
-        .stdin(Stdio::null());
+    let mut command = mcp_command();
+    command.stdin(Stdio::null());
     command
 }
 async fn call(client: &RunningService<RoleClient, ()>, name: &str, args: Value) -> Value {
@@ -197,39 +185,7 @@ async fn http_learning_tools_and_private_sessions() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join(".git")).unwrap();
     std::fs::write(root.path().join(".git/config"), "protected\n").unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let mut child = command()
-        .current_dir(root.path())
-        .args(["--bind", &address.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let url = format!("http://{address}/mcp");
-    let mut connected = None;
-    for _ in 0..100 {
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            ().serve(StreamableHttpClientTransport::from_uri(url.clone())),
-        )
-        .await
-        {
-            Ok(Ok(client)) => {
-                connected = Some(client);
-                break;
-            }
-            _ => {
-                assert!(
-                    child.try_wait().unwrap().is_none(),
-                    "server exited before HTTP initialization"
-                );
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        }
-    }
-    let mut a = connected.expect("HTTP server started");
+    let (url, mut a, mut child) = start_http(root.path(), &[]).await;
     let mut b = tokio::time::timeout(
         Duration::from_secs(10),
         ().serve(StreamableHttpClientTransport::from_uri(url)),

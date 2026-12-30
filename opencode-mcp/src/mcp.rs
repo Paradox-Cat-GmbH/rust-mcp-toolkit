@@ -46,6 +46,10 @@ impl McpServer {
             tool_mode,
         })
     }
+
+    fn find_tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.iter().find(|tool| tool.name.as_ref() == name)
+    }
 }
 
 impl ServerHandler for McpServer {
@@ -59,10 +63,7 @@ impl ServerHandler for McpServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools
-            .iter()
-            .find(|tool| tool.name.as_ref() == name)
-            .cloned()
+        self.find_tool(name).cloned()
     }
 
     async fn list_tools(
@@ -79,7 +80,7 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
-        if !self.tools.iter().any(|tool| tool.name.as_ref() == name) {
+        if self.find_tool(&name).is_none() {
             let name: String = name.chars().take(128).collect();
             return Err(ErrorData::new(
                 ErrorCode(-32601),

@@ -6,19 +6,15 @@
 
 //! Production-boundary coverage for safe rebase, reset, and leased-push flows.
 
-#[path = "../../cmd-mcp/tests/support/command_response.rs"]
-mod command_response;
-
-use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cmd_mcp::CmdResult;
-use rmcp::handler::client::ClientHandler;
-use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest, ServerResult};
-use rmcp::service::{RoleClient, RunningService, ServiceExt};
-use rmcp::transport::TokioChildProcess;
+use test_support::{git::TempGitRepo, process::write_executable_script};
 use tokio::process::Command;
+
+use crate::common::{GitMcpClient, TempRepository as SharedRepository, TestResult, assert_blocked};
 
 const ALLOWED_REPOSITORY: &str = "example.invalid/example/rebase-workflows";
 const REMOTE_URL: &str = "https://example.invalid/example/rebase-workflows.git";
@@ -33,73 +29,75 @@ const PERCENT_ESCAPE_REMOTE_URL: &str = "https://example.invalid/%2e/rebase-work
 const EMPTY_SEGMENT_REMOTE_URL: &str = "https://example.invalid//example/rebase-workflows.git";
 const BACKSLASH_REMOTE_URL: &str = "https://example.invalid/example\\rebase-workflows.git";
 const USERINFO_REMOTE_URL: &str = "https://synthetic-transfer-user:synthetic-transfer-password@example.invalid/example/rebase-workflows.git/";
-const SERVER_TIMEOUT_SECONDS: &str = "60";
 const E2E_TIMEOUT: Duration = Duration::from_secs(60);
-const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+// Setup transfers need command-scoped routes so the server still sees the
+// public-shaped configured URLs during its authorization preflight.
+struct TempRepository(SharedRepository);
 
-struct TempRepository {
-    _directory: tempfile::TempDir,
-    path: PathBuf,
+impl Deref for TempRepository {
+    type Target = SharedRepository;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for TempRepository {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl TempRepository {
     fn new() -> std::io::Result<Self> {
-        let directory = tempfile::tempdir()?;
-        Ok(Self {
-            path: directory.path().to_path_buf(),
-            _directory: directory,
-        })
+        Ok(Self(SharedRepository::new()?))
     }
 
     async fn git(&self, args: &[&str]) -> TestResult<()> {
-        run_git(&self.path, args).await
+        let output = self.output(args).await?;
+        if !output.status.success() {
+            return Err(format!(
+                "git {args:?} failed with {}\nstdout: {}\nstderr: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            )
+            .into());
+        }
+        Ok(())
     }
 
     async fn output(&self, args: &[&str]) -> TestResult<std::process::Output> {
-        run_git_output(&self.path, args).await
-    }
-
-    async fn text(&self, args: &[&str]) -> TestResult<String> {
-        git_text(&self.path, args).await
-    }
-
-    async fn bytes(&self, args: &[&str]) -> TestResult<Vec<u8>> {
-        git_bytes(&self.path, args).await
-    }
-
-    async fn head(&self) -> TestResult<String> {
-        self.text(&["rev-parse", "HEAD"]).await
-    }
-
-    async fn tree(&self) -> TestResult<String> {
-        self.text(&["rev-parse", "HEAD^{tree}"]).await
-    }
-
-    async fn refs(&self) -> TestResult<String> {
-        self.text(&["for-each-ref", "--format=%(refname) %(objectname)"])
-            .await
+        run_git_output_in_home(&self.path, args, self.home()).await
     }
 
     async fn commit(&self, path: &str, contents: &str, message: &str) -> TestResult<String> {
-        commit_file(&self.path, path, contents, message).await
+        Ok(self.0.deref().commit(path, contents, message).await?)
     }
-}
 
-// Every child gets a temporary HOME, no inherited Git config, and file-only
-// transport. Native Git commands borrow a per-command TempDir; the standard
-// MCP fixture owns its HOME and empty fallback cwd for the server's lifetime.
-fn configure_test_git_environment(command: &mut Command, home: &Path) {
-    command
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "file")
-        .env("LC_ALL", "C");
+    async fn cfg(&self, key: &str, value: &str) -> TestResult<()> {
+        self.git(&["config", "--local", key, value]).await
+    }
+
+    async fn unset(&self, key: &str) -> TestResult<()> {
+        self.git(&["config", "--local", "--unset-all", key]).await
+    }
+
+    async fn rev(&self, rev: &str) -> TestResult<String> {
+        Ok(self.text(&["rev-parse", rev]).await?)
+    }
+
+    async fn init_with_origin(branch: &str, origin: Option<&str>) -> TestResult<Self> {
+        let repo = Self::new()?;
+        repo.git(&["init", &format!("--initial-branch={branch}")])
+            .await?;
+        configure_identity(&repo).await?;
+        if let Some(url) = origin {
+            repo.git(&["remote", "add", "origin", url]).await?;
+        }
+        Ok(repo)
+    }
 }
 
 // Keep approved public-shaped URLs in repository config. The test shim records
@@ -240,14 +238,9 @@ struct GitTransferShim {
 
 impl GitTransferShim {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("git");
-        std::fs::write(&path, GIT_TRANSFER_SHIM)?;
-        let mut permissions = std::fs::metadata(&path)?.permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&path, permissions)?;
+        write_executable_script(&path, GIT_TRANSFER_SHIM);
         Ok(Self {
             log_path: directory.path().join("transfers.log"),
             command_log_path: directory.path().join("commands.log"),
@@ -257,109 +250,38 @@ impl GitTransferShim {
     }
 
     fn read_transfers(&self) -> std::io::Result<String> {
-        match std::fs::read_to_string(&self.log_path) {
-            Ok(contents) => Ok(contents),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(error),
-        }
+        Ok(std::fs::read_to_string(&self.log_path).unwrap_or_default())
     }
 
     fn read_commands(&self) -> std::io::Result<String> {
-        match std::fs::read_to_string(&self.command_log_path) {
-            Ok(contents) => Ok(contents),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn configure_server_git_environment(command: &mut Command, home: &Path, shim: &GitTransferShim) {
-    configure_test_git_environment(command, home);
-    let path = format!("{}:/usr/bin:/bin", shim.path.parent().unwrap().display());
-    command
-        .env("PATH", path)
-        .env("MCP_GIT_SHIM_LOG", &shim.log_path)
-        .env("MCP_GIT_COMMAND_LOG", &shim.command_log_path);
-}
-
-#[derive(Clone)]
-struct TestClient;
-
-impl ClientHandler for TestClient {
-    fn on_progress(
-        &self,
-        _params: rmcp::model::ProgressNotificationParam,
-        _context: rmcp::service::NotificationContext<RoleClient>,
-    ) -> impl Future<Output = ()> + Send + '_ {
-        std::future::ready(())
+        Ok(std::fs::read_to_string(&self.command_log_path).unwrap_or_default())
     }
 }
 
 struct ClientFixture {
-    service: RunningService<RoleClient, TestClient>,
-    _home: tempfile::TempDir,
+    client: GitMcpClient,
     _sandbox: tempfile::TempDir,
     git_shim: GitTransferShim,
 }
 
 impl ClientFixture {
-    async fn call_args(
+    async fn call_with_cwd<S: AsRef<str>>(
         &self,
         command: &str,
-        args: &[String],
-        repository: &TempRepository,
-    ) -> TestResult<CmdResult> {
-        self.call_args_with_cwd(command, args, &repository.path)
-            .await
-    }
-
-    async fn call_args_with_cwd(
-        &self,
-        command: &str,
-        args: &[String],
+        args: &[S],
         cwd: &Path,
     ) -> TestResult<CmdResult> {
-        let request = CallToolRequestParams::new("git_command").with_arguments(
-            serde_json::json!({
-                "command": command,
-                "args": args,
-                "cwd": cwd.to_string_lossy(),
-            })
-            .as_object()
-            .expect("git command arguments should be a JSON object")
-            .clone(),
-        );
-        let request_handle = tokio::time::timeout(
-            E2E_TIMEOUT,
-            self.service.peer().send_cancellable_request(
-                ClientRequest::CallToolRequest(CallToolRequest::new(request)),
-                Default::default(),
-            ),
-        )
-        .await??;
-        let response = tokio::time::timeout(E2E_TIMEOUT, request_handle.await_response()).await??;
-        let result = match response {
-            ServerResult::CallToolResult(result) => result,
-            other => return Err(format!("unexpected MCP response: {other:?}").into()),
-        };
-        command_response::decode_text(&result.content[0].as_text().unwrap().text)
+        let args = args.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+        Ok(self.client.call(command, &args, cwd).await)
     }
 
-    async fn call(
+    async fn call<S: AsRef<str>>(
         &self,
         command: &str,
-        args: &[&str],
+        args: &[S],
         repository: &TempRepository,
     ) -> TestResult<CmdResult> {
-        self.call_args(
-            command,
-            &args
-                .iter()
-                .map(|arg| (*arg).to_string())
-                .collect::<Vec<_>>(),
-            repository,
-        )
-        .await
+        self.call_with_cwd(command, args, &repository.path).await
     }
 
     async fn ok(
@@ -373,39 +295,39 @@ impl ClientFixture {
         Ok(())
     }
 
-    async fn ok_args(
-        &self,
-        command: &str,
-        args: &[String],
-        repository: &TempRepository,
-    ) -> TestResult<()> {
-        let result = self.call_args(command, args, repository).await?;
-        assert!(result.is_success(), "{command} {args:?} failed: {result:?}");
-        Ok(())
+    fn commit_commands(&self) -> TestResult<Vec<String>> {
+        Ok(self
+            .git_shim
+            .read_commands()?
+            .lines()
+            .filter(|line| line.contains(" <commit> "))
+            .map(str::to_string)
+            .collect())
     }
 
     async fn close(self) -> TestResult<()> {
-        let Self {
-            service,
-            _home,
-            _sandbox,
-            git_shim: _git_shim,
-        } = self;
-        let mut shutdown = tokio::spawn(async move {
-            let mut client = service;
-            client.close().await
-        });
-        match tokio::time::timeout(CLEANUP_TIMEOUT, &mut shutdown).await {
-            Ok(result) => {
-                result??;
-                Ok(())
-            }
-            Err(_) => {
-                shutdown.abort();
-                let _ = shutdown.await;
-                Err("timed out closing git-mcp client; aborted graceful shutdown".into())
-            }
-        }
+        self.client.close_strict().await
+    }
+}
+
+struct RepoGuard<'a> {
+    client: &'a ClientFixture,
+    repo: &'a TempRepository,
+    remote: Option<&'a TempRepository>,
+}
+
+impl RepoGuard<'_> {
+    async fn blocked<S: AsRef<str>>(
+        &self,
+        command: &str,
+        args: &[S],
+        phrase: &str,
+    ) -> TestResult<()> {
+        let before = snapshot(self.repo, self.remote).await?;
+        let result = self.client.call(command, args, self.repo).await?;
+        assert_blocked(&result, phrase);
+        assert_eq!(snapshot(self.repo, self.remote).await?, before);
+        Ok(())
     }
 }
 
@@ -426,40 +348,42 @@ async fn start_client_with_environment(
     cwd: Option<&Path>,
     git_overrides: &[(&str, &str)],
 ) -> TestResult<ClientFixture> {
-    let home = tempfile::tempdir()?;
     let sandbox = tempfile::tempdir()?;
     let git_shim = GitTransferShim::new()?;
-    let mut server = Command::new(env!("CARGO_BIN_EXE_git-mcp"));
-    configure_server_git_environment(&mut server, home.path(), &git_shim);
-    for (name, value) in git_overrides {
-        server.env(name, value);
-    }
+    let path = format!(
+        "{}:/usr/bin:/bin",
+        git_shim.path.parent().unwrap().display()
+    );
+    let transfer_log = git_shim.log_path.to_string_lossy();
+    let command_log = git_shim.command_log_path.to_string_lossy();
+    let mut environment = vec![
+        ("PATH", path.as_str()),
+        ("MCP_GIT_SHIM_LOG", transfer_log.as_ref()),
+        ("MCP_GIT_COMMAND_LOG", command_log.as_ref()),
+    ];
+    environment.extend_from_slice(git_overrides);
+    let mut args = vec!["--allow-repo", ALLOWED_REPOSITORY];
     if write {
-        server.arg("--write");
+        args.push("--write");
     }
-    server
-        .arg("--allow-repo")
-        .arg(ALLOWED_REPOSITORY)
-        .arg("--timeout-seconds")
-        .arg(SERVER_TIMEOUT_SECONDS)
-        .current_dir(cwd.unwrap_or_else(|| sandbox.path()));
-    server.kill_on_drop(true);
-    let service = tokio::time::timeout(
-        E2E_TIMEOUT,
-        TestClient.serve(TokioChildProcess::new(server)?),
+    let client = GitMcpClient::start_with_env(
+        &args,
+        &environment,
+        Some(cwd.unwrap_or_else(|| sandbox.path())),
     )
-    .await
-    .map_err(|_| "timed out starting git-mcp client")??;
+    .await?;
     Ok(ClientFixture {
-        service,
-        _home: home,
+        client,
         _sandbox: sandbox,
         git_shim,
     })
 }
 
-async fn run_git_output(repository: &Path, args: &[&str]) -> TestResult<std::process::Output> {
-    let home = tempfile::tempdir()?;
+async fn run_git_output_in_home(
+    repository: &Path,
+    args: &[&str],
+    home: &Path,
+) -> TestResult<std::process::Output> {
     let mut command_args = args
         .iter()
         .map(|arg| (*arg).to_string())
@@ -474,7 +398,7 @@ async fn run_git_output(repository: &Path, args: &[&str]) -> TestResult<std::pro
         );
     }
     let mut command = Command::new("git");
-    configure_test_git_environment(&mut command, home.path());
+    TempGitRepo::configure_command(&mut command, home);
     command
         .args(&command_args)
         .current_dir(repository)
@@ -492,7 +416,7 @@ async fn run_git_output_with_environment(
 ) -> TestResult<std::process::Output> {
     let home = tempfile::tempdir()?;
     let mut command = Command::new("git");
-    configure_test_git_environment(&mut command, home.path());
+    TempGitRepo::configure_command(&mut command, home.path());
     for (name, value) in environment {
         command.env(name, value);
     }
@@ -508,10 +432,10 @@ async fn run_git_output_with_environment(
 
 async fn native_git_help_probe(
     repository: &TempRepository,
-    args: &[String],
+    args: &[&str],
     marker: &Path,
 ) -> TestResult<std::process::Output> {
-    let mut probe_args = args.to_vec();
+    let mut probe_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
     probe_args.push("--help".to_string());
     let marker_path = marker.to_string_lossy().into_owned();
     let output = run_git_output_with_environment(
@@ -527,18 +451,26 @@ async fn native_git_help_probe(
     Ok(output)
 }
 
-fn assert_native_git_help_usage(output: &std::process::Output, probe: &[String]) {
-    assert!(
-        output.stdout.starts_with(b"usage: git") && output.stderr.is_empty(),
-        "native Git did not produce a harmless usage response for {probe:?}: {output:?}"
-    );
+async fn assert_help_probes(
+    repository: &TempRepository,
+    probes: &[&[&str]],
+    marker: &Path,
+) -> TestResult<()> {
+    for probe in probes {
+        let output = native_git_help_probe(repository, probe, marker).await?;
+        assert!(
+            output.stdout.starts_with(b"usage: git") && output.stderr.is_empty(),
+            "native Git did not produce a harmless usage response for {probe:?}: {output:?}"
+        );
+    }
+    Ok(())
 }
 
 async fn seed_branch_creation_repository(
     repository: &TempRepository,
 ) -> TestResult<(String, String)> {
     repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    configure_identity(repository).await?;
     repository
         .git(&["remote", "add", "origin", REMOTE_URL])
         .await?;
@@ -615,7 +547,7 @@ async fn test_transfer_route(
 async fn read_local_git_config(repository: &Path, key: &str) -> TestResult<Option<String>> {
     let home = tempfile::tempdir()?;
     let mut command = Command::new("git");
-    configure_test_git_environment(&mut command, home.path());
+    TempGitRepo::configure_command(&mut command, home.path());
     let output = command
         .args(["config", "--local", "--get", key])
         .current_dir(repository)
@@ -639,53 +571,13 @@ async fn read_local_git_config(repository: &Path, key: &str) -> TestResult<Optio
     .into())
 }
 
-async fn run_git(repository: &Path, args: &[&str]) -> TestResult<()> {
-    git_bytes(repository, args).await.map(drop)
-}
-
-async fn git_text(repository: &Path, args: &[&str]) -> TestResult<String> {
-    Ok(String::from_utf8(git_bytes(repository, args).await?)?
-        .trim()
-        .to_string())
-}
-
-async fn git_bytes(repository: &Path, args: &[&str]) -> TestResult<Vec<u8>> {
-    let output = run_git_output(repository, args).await?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {args:?} failed with {}\nstdout: {}\nstderr: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        )
-        .into());
-    }
-    Ok(output.stdout)
-}
-
-async fn configure_identity(repository: &Path) -> TestResult<()> {
-    run_git(
-        repository,
-        &["config", "--local", "user.name", "git-mcp test"],
-    )
-    .await?;
-    run_git(
-        repository,
-        &["config", "--local", "user.email", "git-mcp@example.invalid"],
-    )
-    .await
-}
-
-async fn commit_file(
-    repository: &Path,
-    path: &str,
-    contents: &str,
-    message: &str,
-) -> TestResult<String> {
-    std::fs::write(repository.join(path), contents)?;
-    run_git(repository, &["add", "--", path]).await?;
-    run_git(repository, &["commit", "-m", message]).await?;
-    git_text(repository, &["rev-parse", "HEAD"]).await
+async fn configure_identity(repository: &TempRepository) -> TestResult<()> {
+    repository
+        .git(&["config", "--local", "user.name", "git-mcp test"])
+        .await?;
+    repository
+        .git(&["config", "--local", "user.email", "git-mcp@example.invalid"])
+        .await
 }
 
 async fn create_remote(
@@ -703,7 +595,7 @@ async fn create_remote(
     let seed = TempRepository::new()?;
     seed.git(&["init", &format!("--initial-branch={default_branch}")])
         .await?;
-    configure_identity(&seed.path).await?;
+    configure_identity(&seed).await?;
     let base = seed.commit("value.txt", "base\n", "base").await?;
     let bare_path = bare.path.to_string_lossy();
     seed.git(&["remote", "add", "origin", bare_path.as_ref()])
@@ -727,7 +619,7 @@ async fn add_test_remote_route(
 async fn clone_working_repo(bare: &TempRepository, repository: &TempRepository) -> TestResult<()> {
     let bare_path = bare.path.to_string_lossy();
     repository.git(&["clone", bare_path.as_ref(), "."]).await?;
-    configure_identity(&repository.path).await?;
+    configure_identity(repository).await?;
     repository
         .git(&["remote", "set-url", "origin", REMOTE_URL])
         .await?;
@@ -737,14 +629,6 @@ async fn clone_working_repo(bare: &TempRepository, repository: &TempRepository) 
         .await?;
     add_test_remote_route(repository, "upstream", bare).await?;
     repository.git(&["fetch", "upstream"]).await
-}
-
-fn assert_blocked(result: &CmdResult, phrase: &str) {
-    assert!(!result.is_success(), "unexpectedly succeeded: {result:?}");
-    assert!(
-        format!("{result:?}").contains(phrase),
-        "expected {phrase:?} in {result:?}"
-    );
 }
 
 async fn assert_url_transfer_blocked_without_changes(
@@ -830,15 +714,11 @@ fn assert_native_push_config_overrides(command_log: &str) {
 }
 
 fn write_marker_script(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::write(
+    write_executable_script(
         path,
         "#!/bin/sh\nprintf invoked >> \"${MCP_TEST_HELPER_MARKER:?}\"\n",
-    )?;
-    let mut permissions = std::fs::metadata(path)?.permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(path, permissions)
+    );
+    Ok(())
 }
 
 async fn git_state_dir(repository: &TempRepository) -> TestResult<PathBuf> {
@@ -881,9 +761,7 @@ async fn real_git_mcp_blocks_effective_url_rewrites_before_transfer() -> TestRes
 
     let client = start_client(true).await?;
     let instead_of_key = format!("url.{BLOCKED_REMOTE_URL}.insteadOf");
-    local
-        .git(&["config", "--local", &instead_of_key, REMOTE_URL])
-        .await?;
+    local.cfg(&instead_of_key, REMOTE_URL).await?;
     let before_rewritten_transfers = snapshot(&local, Some(&bare)).await?;
     for (command, args) in [("fetch", vec!["origin"]), ("push", vec!["origin", "topic"])] {
         let result = client.call(command, &args, &local).await?;
@@ -899,13 +777,9 @@ async fn real_git_mcp_blocks_effective_url_rewrites_before_transfer() -> TestRes
         );
     }
 
-    local
-        .git(&["config", "--local", "--unset-all", &instead_of_key])
-        .await?;
+    local.unset(&instead_of_key).await?;
     let push_instead_of_key = format!("url.{BLOCKED_REMOTE_URL}.pushInsteadOf");
-    local
-        .git(&["config", "--local", &push_instead_of_key, REMOTE_URL])
-        .await?;
+    local.cfg(&push_instead_of_key, REMOTE_URL).await?;
     client.ok("fetch", &["origin"], &local).await?;
     let transfer_log_after_fetch = client.git_shim.read_transfers()?;
     assert_eq!(transfer_log_after_fetch, "fetch <origin>\n");
@@ -949,9 +823,9 @@ async fn real_git_mcp_rejects_url_authority_spoofs_before_transfer() -> TestResu
         ("configured backslash", BACKSLASH_REMOTE_URL),
     ];
 
+    let local = TempRepository::new()?;
+    prepare_topic_transfer_repository(&bare, &local).await?;
     for (context, url) in configured_urls {
-        let local = TempRepository::new()?;
-        prepare_topic_transfer_repository(&bare, &local).await?;
         local.git(&["remote", "set-url", "origin", url]).await?;
         let forbidden = [
             url,
@@ -971,16 +845,15 @@ async fn real_git_mcp_rejects_url_authority_spoofs_before_transfer() -> TestResu
         }
     }
 
+    local
+        .git(&["remote", "set-url", "origin", REMOTE_URL])
+        .await?;
     for (context, rewritten_url) in [
         ("insteadOf path @", SPOOFED_PATH_REMOTE_URL),
         ("insteadOf query", SPOOFED_QUERY_REMOTE_URL),
     ] {
-        let local = TempRepository::new()?;
-        prepare_topic_transfer_repository(&bare, &local).await?;
         let rewrite_key = format!("url.{rewritten_url}.insteadOf");
-        local
-            .git(&["config", "--local", &rewrite_key, REMOTE_URL])
-            .await?;
+        local.cfg(&rewrite_key, REMOTE_URL).await?;
         let forbidden = [rewritten_url, "synthetic-query-token"];
         for (command, args) in [
             ("fetch", &(["origin"][..])),
@@ -991,65 +864,54 @@ async fn real_git_mcp_rejects_url_authority_spoofs_before_transfer() -> TestResu
             )
             .await?;
         }
+        local.unset(&rewrite_key).await?;
     }
 
-    let configured_push_url = TempRepository::new()?;
-    prepare_topic_transfer_repository(&bare, &configured_push_url).await?;
-    configured_push_url
-        .git(&[
-            "config",
-            "--local",
-            "remote.origin.pushurl",
-            SPOOFED_PATH_REMOTE_URL,
-        ])
+    local
+        .cfg("remote.origin.pushurl", SPOOFED_PATH_REMOTE_URL)
         .await?;
     assert_url_transfer_blocked_without_changes(
         &client,
         "push",
         &["origin", "topic"],
-        &configured_push_url,
+        &local,
         &bare,
         "configured pushurl path @",
         &[SPOOFED_PATH_REMOTE_URL],
     )
     .await?;
+    local.unset("remote.origin.pushurl").await?;
 
-    let push_rewrite = TempRepository::new()?;
-    prepare_topic_transfer_repository(&bare, &push_rewrite).await?;
     let push_rewrite_key = format!("url.{SPOOFED_PATH_REMOTE_URL}.pushInsteadOf");
-    push_rewrite
-        .git(&["config", "--local", &push_rewrite_key, REMOTE_URL])
-        .await?;
-    client.ok("fetch", &["origin"], &push_rewrite).await?;
-    let transfers_after_allowed_fetch = client.git_shim.read_transfers()?;
-    assert_eq!(transfers_after_allowed_fetch, "fetch <origin>\n");
+    local.cfg(&push_rewrite_key, REMOTE_URL).await?;
+    client.ok("fetch", &["origin"], &local).await?;
+    assert_eq!(client.git_shim.read_transfers()?, "fetch <origin>\n");
     assert_url_transfer_blocked_without_changes(
         &client,
         "push",
         &["origin", "topic"],
-        &push_rewrite,
+        &local,
         &bare,
         "pushInsteadOf path @",
         &[SPOOFED_PATH_REMOTE_URL],
     )
     .await?;
+    local.unset(&push_rewrite_key).await?;
 
-    let credentialed = TempRepository::new()?;
-    prepare_topic_transfer_repository(&bare, &credentialed).await?;
-    credentialed
+    local
         .git(&["remote", "set-url", "origin", USERINFO_REMOTE_URL])
         .await?;
-    client.ok("fetch", &["origin"], &credentialed).await?;
-    client
-        .ok("push", &["origin", "topic"], &credentialed)
-        .await?;
+    client.ok("fetch", &["origin"], &local).await?;
+    client.ok("push", &["origin", "topic"], &local).await?;
     assert_eq!(
         client.git_shim.read_transfers()?,
         "fetch <origin>\nfetch <origin>\npush <--no-verify> <origin> <topic>\n"
     );
     let recorded_commands = client.git_shim.read_commands()?;
-    assert!(!recorded_commands.contains("synthetic-transfer-user"));
-    assert!(!recorded_commands.contains("synthetic-transfer-password"));
+    assert!(
+        !recorded_commands.contains("synthetic-transfer-user")
+            && !recorded_commands.contains("synthetic-transfer-password")
+    );
     client.close().await?;
     Ok(())
 }
@@ -1062,20 +924,12 @@ async fn real_git_mcp_rejects_url_authority_spoofs_before_transfer() -> TestResu
 // Flow: Create actual and decoy repositories, pass inherited `GIT_DIR`/`GIT_WORK_TREE` while requesting status and add at the actual cwd, assert the actual branch is reported and add is denied, then inject `remote.origin.url` through `GIT_CONFIG_*`, assert add remains denied and both snapshots stay unchanged; on this POSIX host, also assert a lowercase `git_dir` fixture is removed before native Git runs without claiming native Windows execution.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_sanitizes_inherited_git_environment_overrides() -> TestResult<()> {
-    let actual = TempRepository::new()?;
-    actual
-        .git(&["init", "--initial-branch=actual-root"])
-        .await?;
-    configure_identity(&actual.path).await?;
+    let actual = TempRepository::init_with_origin("actual-root", None).await?;
     actual
         .commit("actual.txt", "actual\n", "actual root")
         .await?;
-
-    let decoy = TempRepository::new()?;
-    decoy.git(&["init", "--initial-branch=decoy-root"]).await?;
-    configure_identity(&decoy.path).await?;
+    let decoy = TempRepository::init_with_origin("decoy-root", Some(REMOTE_URL)).await?;
     decoy.commit("decoy.txt", "decoy\n", "decoy root").await?;
-    decoy.git(&["remote", "add", "origin", REMOTE_URL]).await?;
 
     let actual_before = snapshot(&actual, None).await?;
     let decoy_before = snapshot(&decoy, None).await?;
@@ -1186,7 +1040,7 @@ async fn real_git_mcp_does_not_echo_malformed_remote_credentials() -> TestResult
 async fn real_git_mcp_rejects_hostless_and_local_origin_forms() -> TestResult<()> {
     let local = TempRepository::new()?;
     local.git(&["init", "--initial-branch=topic"]).await?;
-    configure_identity(&local.path).await?;
+    configure_identity(&local).await?;
     local.commit("fixture.txt", "fixture\n", "fixture").await?;
     let origins = [
         "owner/repo",
@@ -1263,34 +1117,58 @@ async fn snapshot(
     repository: &TempRepository,
     remote: Option<&TempRepository>,
 ) -> TestResult<RepoSnapshot> {
-    Ok(RepoSnapshot {
-        head: repository.head().await?,
-        current_branch: repository.text(&["branch", "--show-current"]).await?,
-        refs: repository.refs().await?,
-        // Keep stage entries directly: write-tree cannot inspect an unmerged index.
-        index_entries: repository.text(&["ls-files", "--stage"]).await?,
-        tracked_files: snapshot_files(repository, &["ls-files", "-z"]).await?,
-        tracked_diff: repository.bytes(&["diff", "--binary", "HEAD"]).await?,
-        untracked_files: snapshot_files(
+    let remote_refs = async {
+        match remote {
+            Some(remote) => Ok(Some(remote.refs().await?)),
+            None => Ok(None),
+        }
+    };
+    // All reads complete before the action under test begins. Run them in
+    // parallel without dropping any of the independently compared state.
+    let (
+        head,
+        current_branch,
+        refs,
+        index_entries,
+        tracked_files,
+        tracked_diff,
+        untracked_files,
+        ignored_files,
+        remote_refs,
+    ) = tokio::try_join!(
+        async { Ok::<_, Box<dyn std::error::Error>>(repository.head().await?) },
+        async { Ok(repository.text(&["branch", "--show-current"]).await?) },
+        async { Ok(repository.refs().await?) },
+        async { Ok(repository.text(&["ls-files", "--stage"]).await?) },
+        snapshot_files(repository, &["ls-files", "-z"]),
+        async { Ok(repository.bytes(&["diff", "--binary", "HEAD"]).await?) },
+        snapshot_files(
             repository,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )
-        .await?,
-        ignored_files: snapshot_files(
+            &["ls-files", "--others", "--exclude-standard", "-z"]
+        ),
+        snapshot_files(
             repository,
             &[
                 "ls-files",
                 "--others",
                 "--ignored",
                 "--exclude-standard",
-                "-z",
-            ],
-        )
-        .await?,
-        remote_refs: match remote {
-            Some(remote) => Some(remote.refs().await?),
-            None => None,
-        },
+                "-z"
+            ]
+        ),
+        remote_refs,
+    )?;
+    Ok(RepoSnapshot {
+        head,
+        current_branch,
+        refs,
+        // Keep stage entries directly: write-tree cannot inspect an unmerged index.
+        index_entries,
+        tracked_files,
+        tracked_diff,
+        untracked_files,
+        ignored_files,
+        remote_refs,
     })
 }
 
@@ -1322,12 +1200,8 @@ async fn assert_blocked_without_changes<A: AsRef<str>>(
     remote: Option<&TempRepository>,
     phrase: &str,
 ) -> TestResult<()> {
-    let args = args
-        .iter()
-        .map(|arg| arg.as_ref().to_string())
-        .collect::<Vec<_>>();
     let before = snapshot(repository, remote).await?;
-    let result = client.call_args(command, &args, repository).await?;
+    let result = client.call(command, args, repository).await?;
     assert_blocked(&result, phrase);
     assert_eq!(snapshot(repository, remote).await?, before);
     Ok(())
@@ -1504,39 +1378,27 @@ async fn real_git_mcp_replays_clean_pick_and_successive_conflicts() -> TestResul
         .await?;
 
     let marker = local.path.join("rebase-hook-ran.txt");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let hooks = local.path.join(".git/custom-hooks");
-        std::fs::create_dir_all(&hooks)?;
-        for name in ["pre-rebase", "pre-commit"] {
-            let path = hooks.join(name);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
-            )?;
-            let mut permissions = std::fs::metadata(&path)?.permissions();
-            permissions.set_mode(0o755);
-            std::fs::set_permissions(path, permissions)?;
-        }
-        local
-            .git(&[
-                "config",
-                "--local",
-                "core.hooksPath",
-                hooks.to_string_lossy().as_ref(),
-            ])
-            .await?;
+    let hooks = local.path.join(".git/custom-hooks");
+    std::fs::create_dir_all(&hooks)?;
+    for name in ["pre-rebase", "pre-commit"] {
+        write_executable_script(
+            &hooks.join(name),
+            format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+        );
     }
+    local
+        .git(&[
+            "config",
+            "--local",
+            "core.hooksPath",
+            hooks.to_string_lossy().as_ref(),
+        ])
+        .await?;
 
-    commit_file(&seed.path, "first.txt", "upstream first\n", "advance first").await?;
-    commit_file(
-        &seed.path,
-        "second.txt",
-        "upstream second\n",
-        "advance second",
-    )
-    .await?;
+    seed.commit("first.txt", "upstream first\n", "advance first")
+        .await?;
+    seed.commit("second.txt", "upstream second\n", "advance second")
+        .await?;
     seed.git(&["push", "origin", "main"]).await?;
     let authorized_remote = "allowed/上流";
     local
@@ -1940,16 +1802,10 @@ async fn real_git_mcp_isolates_rebase_state_between_linked_worktrees() -> TestRe
     let idle_head = local.commit("idle.txt", "idle\n", "idle topic").await?;
     local.git(&["switch", "main"]).await?;
 
-    let active_directory = tempfile::tempdir()?;
-    let active = TempRepository {
-        path: active_directory.path().join("active"),
-        _directory: active_directory,
-    };
-    let idle_directory = tempfile::tempdir()?;
-    let idle = TempRepository {
-        path: idle_directory.path().join("idle"),
-        _directory: idle_directory,
-    };
+    let mut active = TempRepository::new()?;
+    active.path.push("active");
+    let mut idle = TempRepository::new()?;
+    idle.path.push("idle");
     let active_path = active.path.to_string_lossy().into_owned();
     let idle_path = idle.path.to_string_lossy().into_owned();
     local
@@ -2028,9 +1884,8 @@ async fn real_git_mcp_isolates_rebase_state_between_linked_worktrees() -> TestRe
 
     let invalid_cwd = active.path.join("does-not-exist");
     assert!(!invalid_cwd.exists());
-    let abort_args = vec!["--abort".to_string()];
     let invalid_cwd_result = client
-        .call_args_with_cwd("rebase", &abort_args, &invalid_cwd)
+        .call_with_cwd("rebase", &["--abort"], &invalid_cwd)
         .await?;
     assert!(
         !invalid_cwd_result.is_success(),
@@ -2153,52 +2008,41 @@ async fn real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites() -> TestResu
 
     let client = start_client(true).await?;
     let read_only = start_client(false).await?;
+    let g = RepoGuard {
+        client: &client,
+        repo: &local,
+        remote: Some(&bare),
+    };
+    let ro = RepoGuard {
+        client: &read_only,
+        repo: &local,
+        remote: Some(&bare),
+    };
     for (command, args) in [
-        ("reset", vec!["--mixed", "upstream/main"]),
-        ("rebase", vec!["upstream/main"]),
-        ("add", vec!["topic.txt"]),
+        ("reset", &["--mixed", "upstream/main"][..]),
+        ("rebase", &["upstream/main"]),
+        ("add", &["topic.txt"]),
     ] {
-        assert_blocked_without_changes(
-            &read_only,
-            command,
-            &args,
-            &local,
-            Some(&bare),
-            "server was not started with --write",
-        )
-        .await?;
+        ro.blocked(command, args, "server was not started with --write")
+            .await?;
     }
 
     std::fs::write(local.path.join("value.txt"), "tracked dirt\n")?;
     for (command, args) in [
-        ("reset", vec!["--mixed", "upstream/main"]),
-        ("rebase", vec!["upstream/main"]),
+        ("reset", &["--mixed", "upstream/main"][..]),
+        ("rebase", &["upstream/main"]),
     ] {
-        assert_blocked_without_changes(
-            &client,
-            command,
-            &args,
-            &local,
-            Some(&bare),
-            "working directory must be clean",
-        )
-        .await?;
+        g.blocked(command, args, "working directory must be clean")
+            .await?;
     }
     local.git(&["checkout", "--", "value.txt"]).await?;
     std::fs::write(local.path.join("untracked.txt"), "untracked dirt\n")?;
     for (command, args) in [
-        ("reset", vec!["--mixed", "upstream/main"]),
-        ("rebase", vec!["upstream/main"]),
+        ("reset", &["--mixed", "upstream/main"][..]),
+        ("rebase", &["upstream/main"]),
     ] {
-        assert_blocked_without_changes(
-            &client,
-            command,
-            &args,
-            &local,
-            Some(&bare),
-            "working directory must be clean",
-        )
-        .await?;
+        g.blocked(command, args, "working directory must be clean")
+            .await?;
     }
     std::fs::remove_file(local.path.join("untracked.txt"))?;
 
@@ -2208,73 +2052,38 @@ async fn real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites() -> TestResu
     local
         .git(&["switch", "-c", "equal-base", base.as_str()])
         .await?;
-    assert_blocked_without_changes(
-        &client,
+    g.blocked(
         "reset",
         &["--mixed", "upstream/main"],
-        &local,
-        Some(&bare),
         "strict ancestor of HEAD",
     )
     .await?;
     local.git(&["switch", "topic"]).await?;
-    assert_blocked_without_changes(
-        &client,
+    g.blocked(
         "reset",
         &["--mixed", "upstream/master"],
-        &local,
-        Some(&bare),
         "strict ancestor of HEAD",
     )
     .await?;
-    assert_blocked_without_changes(
-        &client,
+    g.blocked(
         "reset",
         &["--mixed", "blocked/main"],
-        &local,
-        Some(&bare),
         "outside allowed repository",
     )
     .await?;
-    assert_blocked_without_changes(
-        &client,
-        "reset",
-        &["--hard", "upstream/main"],
-        &local,
-        Some(&bare),
-        "Blocked",
-    )
-    .await?;
+    g.blocked("reset", &["--hard", "upstream/main"], "Blocked")
+        .await?;
 
     local.git(&["switch", "--detach"]).await?;
-    for command in ["reset", "rebase"] {
-        let args = if command == "reset" {
-            vec!["--mixed", "upstream/main"]
-        } else {
-            vec!["upstream/main"]
-        };
-        assert_blocked_without_changes(
-            &client,
-            command,
-            &args,
-            &local,
-            Some(&bare),
-            "HEAD is detached",
-        )
+    g.blocked("reset", &["--mixed", "upstream/main"], "HEAD is detached")
         .await?;
-    }
+    g.blocked("rebase", &["upstream/main"], "HEAD is detached")
+        .await?;
     let topic_tip = bare.text(&["rev-parse", "refs/heads/topic"]).await?;
     let detached_lease = format!("--force-with-lease=refs/heads/topic:{topic_tip}");
-    assert_blocked_without_changes(
-        &client,
+    g.blocked(
         "push",
-        &[
-            detached_lease,
-            "upstream".into(),
-            "HEAD:refs/heads/topic".into(),
-        ],
-        &local,
-        Some(&bare),
+        &[detached_lease.as_str(), "upstream", "HEAD:refs/heads/topic"],
         "HEAD is detached",
     )
     .await?;
@@ -2300,48 +2109,36 @@ async fn real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites() -> TestResu
             }
             std::fs::write(&path, format!("{head}\n"))?;
         }
-        assert_blocked_without_changes(
-            &client,
-            "reset",
-            &["--mixed", "upstream/main"],
-            &local,
-            Some(&bare),
-            "active",
-        )
-        .await?;
+        g.blocked("reset", &["--mixed", "upstream/main"], "active")
+            .await?;
         if marker == "sequencer" {
             assert!(path.is_dir());
+            std::fs::remove_dir_all(path)?;
         } else {
             assert_eq!(std::fs::read(&path)?, format!("{head}\n").as_bytes());
-        }
-        if marker == "sequencer" || marker == "rebase-apply/applying" {
-            std::fs::remove_dir_all(if marker == "sequencer" {
-                path
+            if marker == "rebase-apply/applying" {
+                std::fs::remove_dir_all(git_dir.join("rebase-apply"))?;
             } else {
-                git_dir.join("rebase-apply")
-            })?;
-        } else {
-            std::fs::remove_file(path)?;
+                std::fs::remove_file(path)?;
+            }
         }
     }
 
     for branch in ["main", "master"] {
         local.git(&["switch", branch]).await?;
         let remote_target = format!("upstream/{branch}");
-        for (command, args) in [
-            ("reset", vec!["--mixed".to_string(), remote_target.clone()]),
-            ("rebase", vec![remote_target.clone()]),
-        ] {
-            assert_blocked_without_changes(
-                &client,
-                command,
-                &args,
-                &local,
-                Some(&bare),
-                "main and master are protected default branches",
-            )
-            .await?;
-        }
+        g.blocked(
+            "reset",
+            &["--mixed", remote_target.as_str()],
+            "main and master are protected default branches",
+        )
+        .await?;
+        g.blocked(
+            "rebase",
+            &[remote_target.as_str()],
+            "main and master are protected default branches",
+        )
+        .await?;
     }
 
     local.git(&["switch", "topic"]).await?;
@@ -2351,12 +2148,9 @@ async fn real_git_mcp_protects_defaults_and_blocks_unsafe_rewrites() -> TestResu
             .await?;
         let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
         let refspec = format!("HEAD:refs/heads/{branch}");
-        assert_blocked_without_changes(
-            &client,
+        g.blocked(
             "push",
-            &[lease, "upstream".into(), refspec],
-            &local,
-            Some(&bare),
+            &[lease.as_str(), "upstream", refspec.as_str()],
             "leased destination must match the current branch",
         )
         .await?;
@@ -2487,9 +2281,9 @@ async fn real_git_mcp_rebuilds_published_task_branches() -> TestResult<()> {
         let before_push = bare.refs().await?;
         let lease = format!("--force-with-lease=refs/heads/topic:{published_tip}");
         client
-            .ok_args(
+            .ok(
                 "push",
-                &[lease, "upstream".into(), "HEAD:refs/heads/topic".into()],
+                &[lease.as_str(), "upstream", "HEAD:refs/heads/topic"],
                 &local,
             )
             .await?;
@@ -2586,16 +2380,14 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
         .await?;
 
     let client = start_client(true).await?;
-    let stale_main = local
-        .text(&["rev-parse", "refs/remotes/upstream/main"])
-        .await?;
+    let stale_main = local.rev("refs/remotes/upstream/main").await?;
     assert_ne!(
-        bare.text(&["rev-parse", "refs/heads/main"]).await?,
+        bare.rev("refs/heads/main").await?,
         stale_main,
         "the bare main ref must be ahead of the local tracking ref"
     );
     assert_ne!(
-        bare.text(&["rev-parse", "refs/heads/master"]).await?,
+        bare.rev("refs/heads/master").await?,
         stale_master,
         "the bare master ref must be ahead of the local tracking ref"
     );
@@ -2607,10 +2399,7 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
     };
     let before_ordinary_push = bare.refs().await?;
     client.ok("push", &[], &local).await?;
-    assert_eq!(
-        bare.text(&["rev-parse", "refs/heads/topic"]).await?,
-        ordinary_tip
-    );
+    assert_eq!(bare.rev("refs/heads/topic").await?, ordinary_tip);
     assert_eq!(
         local
             .text(&["config", "--get", "push.recurseSubmodules"])
@@ -2625,13 +2414,16 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
     assert!(!after_ordinary_push.contains("refs/tags/"));
     assert_native_push_config_overrides(&client.git_shim.read_commands()?);
 
-    let no_args: [&str; 0] = [];
-    let explicit_args = ["upstream", "topic"];
+    let g = RepoGuard {
+        client: &client,
+        repo: &local,
+        remote: Some(&bare),
+    };
     let transfers_before_configured_refspecs = client.git_shim.read_transfers()?;
     for (refspec, args) in [
-        ("+HEAD:refs/heads/main", &explicit_args[..]),
-        ("+HEAD:refs/heads/master", &no_args[..]),
-        (":refs/heads/sibling", &no_args[..]),
+        ("+HEAD:refs/heads/main", &["upstream", "topic"][..]),
+        ("+HEAD:refs/heads/master", &[]),
+        (":refs/heads/sibling", &[]),
     ] {
         local
             .git(&[
@@ -2642,72 +2434,40 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
                 refspec,
             ])
             .await?;
-        assert_blocked_without_changes(
-            &client,
-            "push",
-            args,
-            &local,
-            Some(&bare),
-            "Blocked configured push refspec",
-        )
-        .await?;
+        g.blocked("push", args, "Blocked configured push refspec")
+            .await?;
     }
     assert_eq!(
         client.git_shim.read_transfers()?,
         transfers_before_configured_refspecs,
         "a configured forced/deleting push refspec reached native Git"
     );
-    local
-        .git(&["config", "--local", "--unset-all", "remote.upstream.push"])
-        .await?;
+    local.unset("remote.upstream.push").await?;
     local
         .git(&["remote", "add", "blocked", BLOCKED_REMOTE_URL])
         .await?;
-    assert_blocked_without_changes(
-        &client,
-        "push",
-        &["--", "blocked"],
-        &local,
-        Some(&bare),
-        "outside allowed repository",
-    )
-    .await?;
+    g.blocked("push", &["--", "blocked"], "outside allowed repository")
+        .await?;
 
     local
         .git(&["remote", "set-url", "origin", REMOTE_URL])
         .await?;
-    local
-        .git(&["config", "--local", "remote.upstream.mirror", "false"])
-        .await?;
-    local
-        .git(&["config", "--local", "remote.origin.mirror", "true"])
-        .await?;
+    local.cfg("remote.upstream.mirror", "false").await?;
+    local.cfg("remote.origin.mirror", "true").await?;
     local
         .commit("separator.txt", "separator advance\n", "separator advance")
         .await?;
     let separator_tip = local.head().await?;
     let before_separator_push = bare.refs().await?;
-    #[cfg(unix)]
     let pre_push_marker = local.path.join("pre-push-ran.txt");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let hook = local.path.join(".git/hooks/pre-push");
-        std::fs::write(
-            &hook,
-            format!("#!/bin/sh\ntouch '{}'\n", pre_push_marker.display()),
-        )?;
-        let mut permissions = std::fs::metadata(&hook)?.permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(hook, permissions)?;
-    }
+    write_executable_script(
+        &local.path.join(".git/hooks/pre-push"),
+        format!("#!/bin/sh\ntouch '{}'\n", pre_push_marker.display()),
+    );
     client
         .ok("push", &["--", "origin", "topic"], &local)
         .await?;
-    assert_eq!(
-        bare.text(&["rev-parse", "refs/heads/topic"]).await?,
-        separator_tip
-    );
+    assert_eq!(bare.rev("refs/heads/topic").await?, separator_tip);
     let after_separator_push = bare.refs().await?;
     assert_eq!(
         other_refs(&after_separator_push),
@@ -2726,14 +2486,10 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
     local
         .git(&["remote", "set-url", "origin", BLOCKED_REMOTE_URL])
         .await?;
-    local
-        .git(&["config", "--local", "remote.origin.mirror", "false"])
-        .await?;
-    local
-        .git(&["config", "--local", "remote.upstream.mirror", "true"])
-        .await?;
+    local.cfg("remote.origin.mirror", "false").await?;
+    local.cfg("remote.upstream.mirror", "true").await?;
     local.git(&["fetch", "upstream"]).await?;
-    let published_tip = bare.text(&["rev-parse", "refs/heads/topic"]).await?;
+    let published_tip = bare.rev("refs/heads/topic").await?;
     client.ok("rebase", &["upstream/main"], &local).await?;
     let new_tip = local.head().await?;
     local.git(&["branch", "extra-local-ref"]).await?;
@@ -2741,32 +2497,24 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
         .git(&["tag", "-a", "extra-tag", "-m", "extra tag", "HEAD"])
         .await?;
     local
-        .git(&[
-            "config",
-            "--local",
-            "remote.upstream.push",
-            "+HEAD:refs/heads/main",
-        ])
+        .cfg("remote.upstream.push", "+HEAD:refs/heads/main")
         .await?;
 
     let before_push = bare.refs().await?;
     let lease = format!("--force-with-lease=refs/heads/topic:{published_tip}");
     client
-        .ok_args(
+        .ok(
             "push",
-            &[lease, "upstream".into(), "HEAD:refs/heads/topic".into()],
+            &[lease.as_str(), "upstream", "HEAD:refs/heads/topic"],
             &local,
         )
         .await?;
-    assert_eq!(
-        bare.text(&["rev-parse", "refs/heads/topic"]).await?,
-        new_tip
-    );
+    assert_eq!(bare.rev("refs/heads/topic").await?, new_tip);
     let after_push = bare.refs().await?;
     assert_eq!(other_refs(&after_push), other_refs(&before_push));
     assert_eq!(
-        bare.text(&["rev-parse", "refs/heads/main"]).await?,
-        seed.text(&["rev-parse", "refs/heads/main"]).await?
+        bare.rev("refs/heads/main").await?,
+        seed.rev("refs/heads/main").await?
     );
     assert!(!after_push.contains("refs/tags/"));
     for (key, value) in [
@@ -2787,24 +2535,18 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
         .commit("remote-update.txt", "newer remote\n", "remote update")
         .await?;
     updater.git(&["push", "origin", "topic"]).await?;
-    let newer_remote_tip = bare.text(&["rev-parse", "refs/heads/topic"]).await?;
+    let newer_remote_tip = bare.rev("refs/heads/topic").await?;
+    let stale_lease = format!("--force-with-lease=refs/heads/topic:{new_tip}");
     let stale = client
-        .call_args(
+        .call(
             "push",
-            &[
-                format!("--force-with-lease=refs/heads/topic:{new_tip}"),
-                "upstream".into(),
-                "HEAD:refs/heads/topic".into(),
-            ],
+            &[stale_lease.as_str(), "upstream", "HEAD:refs/heads/topic"],
             &local,
         )
         .await?;
     assert!(!stale.is_success(), "stale lease unexpectedly succeeded");
     assert_git_output_contains(&stale, "stale");
-    assert_eq!(
-        bare.text(&["rev-parse", "refs/heads/topic"]).await?,
-        newer_remote_tip
-    );
+    assert_eq!(bare.rev("refs/heads/topic").await?, newer_remote_tip);
 
     let before_invalid = bare.refs().await?;
     let before_invalid_snapshot = snapshot(&local, Some(&bare)).await?;
@@ -2812,67 +2554,33 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
     let protected_push_default = local
         .text(&["config", "--get", "remote.upstream.push"])
         .await?;
-    local
-        .git(&["config", "--local", "--unset-all", "remote.upstream.push"])
-        .await?;
-    for args in [
-        vec![
-            "--force".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "--force-with-lease".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "--force-with-lease=refs/heads/topic".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "--force-with-lease=refs/heads/topic:1234".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "--force-with-lease=refs/heads/topic:not-a-full-sha".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            format!("--force-with-lease=refs/heads/topic:{new_tip}"),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic:extra".to_string(),
-        ],
-        vec![
-            format!("--force-with-lease=refs/heads/topic:{new_tip}"),
-            "upstream".to_string(),
-            "HEAD:refs/heads/other".to_string(),
-        ],
-        vec![
-            "-f".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "-d".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "-fd".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
-        vec![
-            "--receive-pack=/bin/true".to_string(),
-            "upstream".to_string(),
-            "HEAD:refs/heads/topic".to_string(),
-        ],
+    local.unset("remote.upstream.push").await?;
+    let valid_lease = format!("--force-with-lease=refs/heads/topic:{new_tip}");
+    for (option, refspec) in [
+        ("--force", "HEAD:refs/heads/topic"),
+        ("--force-with-lease", "HEAD:refs/heads/topic"),
+        (
+            "--force-with-lease=refs/heads/topic",
+            "HEAD:refs/heads/topic",
+        ),
+        (
+            "--force-with-lease=refs/heads/topic:1234",
+            "HEAD:refs/heads/topic",
+        ),
+        (
+            "--force-with-lease=refs/heads/topic:not-a-full-sha",
+            "HEAD:refs/heads/topic",
+        ),
+        (valid_lease.as_str(), "HEAD:refs/heads/topic:extra"),
+        (valid_lease.as_str(), "HEAD:refs/heads/other"),
+        ("-f", "HEAD:refs/heads/topic"),
+        ("-d", "HEAD:refs/heads/topic"),
+        ("-fd", "HEAD:refs/heads/topic"),
+        ("--receive-pack=/bin/true", "HEAD:refs/heads/topic"),
     ] {
-        let rejected = client.call_args("push", &args, &local).await?;
+        let rejected = client
+            .call("push", &[option, "upstream", refspec], &local)
+            .await?;
         assert_blocked(&rejected, "Blocked");
         assert_eq!(
             snapshot(&local, Some(&bare)).await?,
@@ -2882,12 +2590,7 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
     assert_eq!(bare.refs().await?, before_invalid);
     assert_eq!(client.git_shim.read_transfers()?, transfers_before_invalid);
     local
-        .git(&[
-            "config",
-            "--local",
-            "remote.upstream.push",
-            &protected_push_default,
-        ])
+        .cfg("remote.upstream.push", &protected_push_default)
         .await?;
     assert_eq!(
         local
@@ -2896,14 +2599,11 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
         protected_push_default
     );
 
+    let blocked_lease = format!("--force-with-lease=refs/heads/topic:{newer_remote_tip}");
     let blocked = client
-        .call_args(
+        .call(
             "push",
-            &[
-                format!("--force-with-lease=refs/heads/topic:{newer_remote_tip}"),
-                "blocked".into(),
-                "HEAD:refs/heads/topic".into(),
-            ],
+            &[blocked_lease.as_str(), "blocked", "HEAD:refs/heads/topic"],
             &local,
         )
         .await?;
@@ -2923,17 +2623,10 @@ async fn real_git_mcp_leases_only_published_task_refs() -> TestResult<()> {
 // Flow: create a main branch with configured upstream values and a marker editor, send mutation options including `-vuorigin/main` through real read-only and --write stdio servers, assert no branch process/config/editor side effect, then verify `branch -avv` and the supported listing/selectors succeed with config unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_blocks_branch_mutation_options_in_every_mode() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", Some(REMOTE_URL)).await?;
+    repository.cfg("branch.main.remote", "origin").await?;
     repository
-        .git(&["remote", "add", "origin", REMOTE_URL])
-        .await?;
-    repository
-        .git(&["config", "--local", "branch.main.remote", "origin"])
-        .await?;
-    repository
-        .git(&["config", "--local", "branch.main.merge", "refs/heads/main"])
+        .cfg("branch.main.merge", "refs/heads/main")
         .await?;
     repository.commit("value.txt", "value\n", "initial").await?;
 
@@ -2942,12 +2635,7 @@ async fn real_git_mcp_blocks_branch_mutation_options_in_every_mode() -> TestResu
     let marker = helper_directory.path().join("editor-ran");
     write_marker_script(&editor)?;
     repository
-        .git(&[
-            "config",
-            "--local",
-            "core.editor",
-            editor.to_string_lossy().as_ref(),
-        ])
+        .cfg("core.editor", editor.to_string_lossy().as_ref())
         .await?;
     let marker_path = marker.to_string_lossy().into_owned();
     let config_path = repository.path.join(".git/config");
@@ -3082,44 +2770,18 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
     write_marker_script(&conflicted.path.join(".git/hooks/post-checkout"))?;
     let marker_path = marker.to_string_lossy().into_owned();
     let conflict_before_probes = snapshot(&conflicted, None).await?;
-    let native_probes = [
-        vec![
-            "checkout".to_string(),
-            "-b".to_string(),
-            "parser-checkout".to_string(),
-            "HEAD~1".to_string(),
-            "-fq".to_string(),
+    assert_help_probes(
+        &conflicted,
+        &[
+            &["checkout", "-b", "parser-checkout", "HEAD~1", "-fq"],
+            &["switch", "--create", "parser-switch", "HEAD~1", "-fq"],
+            &["checkout", "-B", "parser-reset", "HEAD~1"],
+            &["checkout", "--orphan", "parser-orphan"],
+            &["checkout", "-b", "parser-merge", "HEAD~1", "--merge"],
         ],
-        vec![
-            "switch".to_string(),
-            "--create".to_string(),
-            "parser-switch".to_string(),
-            "HEAD~1".to_string(),
-            "-fq".to_string(),
-        ],
-        vec![
-            "checkout".to_string(),
-            "-B".to_string(),
-            "parser-reset".to_string(),
-            "HEAD~1".to_string(),
-        ],
-        vec![
-            "checkout".to_string(),
-            "--orphan".to_string(),
-            "parser-orphan".to_string(),
-        ],
-        vec![
-            "checkout".to_string(),
-            "-b".to_string(),
-            "parser-merge".to_string(),
-            "HEAD~1".to_string(),
-            "--merge".to_string(),
-        ],
-    ];
-    for probe in native_probes {
-        let output = native_git_help_probe(&conflicted, &probe, &marker).await?;
-        assert_native_git_help_usage(&output, &probe);
-    }
+        &marker,
+    )
+    .await?;
     assert_eq!(snapshot(&conflicted, None).await?, conflict_before_probes);
 
     let client = start_client_with_environment(
@@ -3131,68 +2793,43 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
     let compatible_index = compatible.bytes(&["show", ":compatible.txt"]).await?;
     let compatible_worktree = std::fs::read(compatible.path.join("compatible.txt"))?;
 
-    client
-        .ok("checkout", &["-b", "safe-checkout", "HEAD"], &compatible)
-        .await?;
-    assert_eq!(compatible.head().await?, compatible_tip);
-    assert_eq!(
-        compatible.text(&["branch", "--show-current"]).await?,
-        "safe-checkout"
-    );
-    assert_eq!(
-        compatible.bytes(&["show", ":compatible.txt"]).await?,
-        compatible_index
-    );
-    assert_eq!(
-        std::fs::read(compatible.path.join("compatible.txt"))?,
-        compatible_worktree
-    );
-    if marker.exists() {
-        std::fs::remove_file(&marker)?;
-    }
-
-    client
-        .ok("switch", &["-c", "safe-switch", "HEAD~1"], &compatible)
-        .await?;
-    assert_eq!(compatible.head().await?, compatible_base);
-    assert_eq!(
-        compatible.text(&["branch", "--show-current"]).await?,
-        "safe-switch"
-    );
-    assert_eq!(
-        compatible.bytes(&["show", ":compatible.txt"]).await?,
-        compatible_index
-    );
-    assert_eq!(
-        std::fs::read(compatible.path.join("compatible.txt"))?,
-        compatible_worktree
-    );
-    if marker.exists() {
-        std::fs::remove_file(&marker)?;
-    }
-
-    client
-        .ok(
+    for (cmd, args, expected_head, expected_branch) in [
+        (
+            "checkout",
+            &["-b", "safe-checkout", "HEAD"][..],
+            &compatible_tip,
+            "safe-checkout",
+        ),
+        (
+            "switch",
+            &["-c", "safe-switch", "HEAD~1"],
+            &compatible_base,
+            "safe-switch",
+        ),
+        (
             "switch",
             &["--create", "safe-switch-long", "HEAD"],
-            &compatible,
-        )
-        .await?;
-    assert_eq!(compatible.head().await?, compatible_base);
-    assert_eq!(
-        compatible.text(&["branch", "--show-current"]).await?,
-        "safe-switch-long"
-    );
-    assert_eq!(
-        compatible.bytes(&["show", ":compatible.txt"]).await?,
-        compatible_index
-    );
-    assert_eq!(
-        std::fs::read(compatible.path.join("compatible.txt"))?,
-        compatible_worktree
-    );
-    if marker.exists() {
-        std::fs::remove_file(&marker)?;
+            &compatible_base,
+            "safe-switch-long",
+        ),
+    ] {
+        client.ok(cmd, args, &compatible).await?;
+        assert_eq!(compatible.head().await?, *expected_head);
+        assert_eq!(
+            compatible.text(&["branch", "--show-current"]).await?,
+            expected_branch
+        );
+        assert_eq!(
+            compatible.bytes(&["show", ":compatible.txt"]).await?,
+            compatible_index
+        );
+        assert_eq!(
+            std::fs::read(compatible.path.join("compatible.txt"))?,
+            compatible_worktree
+        );
+        if marker.exists() {
+            std::fs::remove_file(&marker)?;
+        }
     }
 
     let syntactically_blocked_forms: &[(&str, &[&str])] = &[
@@ -3266,9 +2903,7 @@ async fn real_git_mcp_uses_narrow_branch_creation_grammar() -> TestResult<()> {
 // Flow: launch the production stdio server over a repository with a tracked grep match and configured marker browser, call log/diff/show with output-file variants, grep with attached `-O`, help with web/html/info spellings, and terminal `help -a`; then assert rejected forms do not spawn Git or helpers, the output target remains absent, and terminal help succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", None).await?;
     repository
         .commit("value.txt", "needle\n", "initial")
         .await?;
@@ -3277,13 +2912,12 @@ async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<
     let output_target = output_directory.path().join("git-output.txt");
     let output_path = output_target.to_string_lossy().into_owned();
     let client = start_client(false).await?;
-    let output_requests = [
+    for (command, args) in [
         ("log", vec![format!("--output={output_path}")]),
         ("diff", vec![format!("-o{output_path}")]),
         ("show", vec!["-o".to_string(), output_path.clone()]),
-    ];
-    for (command, args) in output_requests {
-        let result = client.call_args(command, &args, &repository).await?;
+    ] {
+        let result = client.call(command, &args, &repository).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert!(
             !output_target.exists(),
@@ -3297,12 +2931,7 @@ async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<
     let marker = helper_directory.path().join("pager-ran");
     write_marker_script(&pager)?;
     repository
-        .git(&[
-            "config",
-            "--local",
-            "web.browser",
-            pager.to_string_lossy().as_ref(),
-        ])
+        .cfg("web.browser", pager.to_string_lossy().as_ref())
         .await?;
     let marker_path = marker.to_string_lossy().into_owned();
     let client = start_client_with_environment(
@@ -3313,26 +2942,20 @@ async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<
     .await?;
     let pager_argument = format!("-O{}", pager.display());
     let result = client
-        .call_args("grep", &[pager_argument, "needle".to_string()], &repository)
+        .call("grep", &[pager_argument.as_str(), "needle"], &repository)
         .await?;
     assert_blocked(&result, "Blocked dangerous git argument");
     assert!(!marker.exists(), "the configured pager helper was invoked");
 
-    for args in [
-        vec!["-w", "status"],
-        vec!["--web", "status"],
-        vec!["--html", "status"],
-        vec!["-i", "status"],
-        vec!["--info", "status"],
-        vec!["-wi", "status"],
-    ] {
-        let result = client.call("help", &args, &repository).await?;
+    for flag in ["-w", "--web", "--html", "-i", "--info", "-wi"] {
+        let result = client.call("help", &[flag, "status"], &repository).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert!(!marker.exists(), "a help viewer helper was invoked");
     }
-    let commands_before_terminal_help = client.git_shim.read_commands()?;
     assert!(
-        !commands_before_terminal_help
+        !client
+            .git_shim
+            .read_commands()?
             .lines()
             .any(|line| line.contains(" <help> ") || line.contains(" <grep> ")),
         "a blocked pager or help-viewer option spawned native Git"
@@ -3343,17 +2966,13 @@ async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<
         "terminal help failed: {terminal_help:?}"
     );
     assert_git_output_contains(&terminal_help, "status");
-    assert!(
-        !marker.exists(),
-        "terminal help unexpectedly invoked a browser"
-    );
+    assert!(!marker.exists());
     assert!(
         client
             .git_shim
             .read_commands()?
             .lines()
-            .any(|line| line.contains(" <help> <-a>")),
-        "terminal help did not reach native Git"
+            .any(|line| line.contains(" <help> <-a>"))
     );
     client.close().await?;
     Ok(())
@@ -3371,9 +2990,7 @@ async fn real_git_mcp_blocks_read_output_and_pager_side_effects() -> TestResult<
 // Flow: create a repository with controlled browser, textconv, and pager helpers plus an output target; run native parser probes with trailing `--help` and assert no helper invocation; send abbreviated/attached/negated options through the production stdio MCP server and compare repository/config/helper/output state; then call safe `grep --text`, `grep -eFOO`, status, and log reads before closing the client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_blocks_noncanonical_long_option_aliases() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", None).await?;
     std::fs::write(
         repository.path.join(".gitattributes"),
         "*.bin diff=protected\n",
@@ -3393,38 +3010,35 @@ async fn real_git_mcp_blocks_noncanonical_long_option_aliases() -> TestResult<()
     for helper in [&browser, &pager, &textconv] {
         write_marker_script(helper)?;
     }
-    for (key, value) in [
-        ("web.browser", browser.to_string_lossy().into_owned()),
-        ("pager.grep", pager.to_string_lossy().into_owned()),
-        (
-            "diff.protected.textconv",
-            textconv.to_string_lossy().into_owned(),
-        ),
+    for (key, path) in [
+        ("web.browser", &browser),
+        ("pager.grep", &pager),
+        ("diff.protected.textconv", &textconv),
     ] {
-        repository.git(&["config", "--local", key, &value]).await?;
+        repository.cfg(key, path.to_string_lossy().as_ref()).await?;
     }
 
     let pager_argument = format!("--open-files-in-pag={}", pager.display());
-    let native_alias_probes = [
-        vec!["grep".to_string(), "--textc".to_string()],
-        vec!["grep".to_string(), "--textcon".to_string()],
-        vec!["grep".to_string(), pager_argument.clone()],
-    ];
     let marker_path = marker.to_string_lossy().into_owned();
-    for probe in native_alias_probes {
-        let output = native_git_help_probe(&repository, &probe, &marker).await?;
-        assert_native_git_help_usage(&output, &probe);
-        assert!(!marker.exists());
-    }
+    assert_help_probes(
+        &repository,
+        &[
+            &["grep", "--textc"],
+            &["grep", "--textcon"],
+            &["grep", pager_argument.as_str()],
+        ],
+        &marker,
+    )
+    .await?;
     for probe in [
-        vec!["help".to_string(), "--we".to_string(), "status".to_string()],
-        vec!["help".to_string(), "--no-no-web".to_string()],
-        vec!["grep".to_string(), "--no-no-textconv".to_string()],
+        &["help", "--we", "status"][..],
+        &["help", "--no-no-web"],
+        &["grep", "--no-no-textconv"],
     ] {
         // Git versions may differ in whether repeated `no-` is accepted. The
         // production guard rejects the form either way; the trailing help is
         // only a native parser probe and must never invoke the marker helpers.
-        let _ = native_git_help_probe(&repository, &probe, &marker).await?;
+        let _ = native_git_help_probe(&repository, probe, &marker).await?;
     }
 
     let output_directory = tempfile::tempdir()?;
@@ -3440,69 +3054,39 @@ async fn real_git_mcp_blocks_noncanonical_long_option_aliases() -> TestResult<()
     )
     .await?;
     let commands_before = client.git_shim.read_commands()?;
+    let out_eq = format!("--out={output_path}");
     for (command, args) in [
-        ("help", vec!["--we".to_string(), "status".to_string()]),
-        (
-            "help",
-            vec!["--no-no-web".to_string(), "status".to_string()],
-        ),
-        ("grep", vec!["--textcon".to_string(), "needle".to_string()]),
-        (
-            "grep",
-            vec!["--no-no-textconv".to_string(), "needle".to_string()],
-        ),
-        ("grep", vec![pager_argument.clone(), "needle".to_string()]),
-        ("log", vec![format!("--out={output_path}")]),
-        ("diff", vec!["--out".to_string(), output_path.clone()]),
+        ("help", &["--we", "status"][..]),
+        ("help", &["--no-no-web", "status"]),
+        ("grep", &["--textcon", "needle"]),
+        ("grep", &["--no-no-textconv", "needle"]),
+        ("grep", &[pager_argument.as_str(), "needle"]),
+        ("log", &[out_eq.as_str()]),
+        ("diff", &["--out", output_path.as_str()]),
     ] {
-        let result = client.call_args(command, &args, &repository).await?;
+        let result = client.call(command, args, &repository).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert_eq!(snapshot(&repository, None).await?, before);
         assert_eq!(std::fs::read(&config_path)?, config_before);
-        assert!(!marker.exists(), "{command} invoked a configured helper");
-        assert!(
-            !output_target.exists(),
-            "{command} created the blocked output target"
-        );
-        assert_eq!(
-            client.git_shim.read_commands()?,
-            commands_before,
-            "{command} reached native Git"
-        );
+        assert!(!marker.exists() && !output_target.exists());
+        assert_eq!(client.git_shim.read_commands()?, commands_before);
     }
 
-    let safe_text = client
-        .call("grep", &["--text", "needle"], &repository)
+    client
+        .ok("grep", &["--text", "needle"], &repository)
         .await?;
-    assert!(
-        safe_text.is_success(),
-        "canonical grep --text failed: {safe_text:?}"
-    );
-    let safe_pattern = client.call("grep", &["-eFOO"], &repository).await?;
-    assert!(
-        safe_pattern.is_success(),
-        "grep -eFOO failed: {safe_pattern:?}"
-    );
+    client.ok("grep", &["-eFOO"], &repository).await?;
     client
         .ok("status", &["--short", "--branch"], &repository)
         .await?;
     client.ok("log", &["--oneline", "-1"], &repository).await?;
-    assert!(!marker.exists(), "a safe read invoked a configured helper");
+    assert!(!marker.exists() && !output_target.exists());
     assert_eq!(snapshot(&repository, None).await?, before);
     assert_eq!(std::fs::read(&config_path)?, config_before);
-    assert!(!output_target.exists());
     let command_log = client.git_shim.read_commands()?;
     assert!(
-        command_log
-            .lines()
-            .any(|line| line.contains(" <grep> <--text>")),
-        "the safe canonical grep --text request did not reach native Git"
-    );
-    assert!(
-        command_log
-            .lines()
-            .any(|line| line.contains(" <grep> <-eFOO>")),
-        "the pattern-taking grep short option did not reach native Git"
+        command_log.lines().any(|l| l.contains(" <grep> <--text>"))
+            && command_log.lines().any(|l| l.contains(" <grep> <-eFOO>"))
     );
     client.close().await?;
     Ok(())
@@ -3516,9 +3100,7 @@ async fn real_git_mcp_blocks_noncanonical_long_option_aliases() -> TestResult<()
 // Flow: create a tracked match and controlled configured pager, verify native combined-option parsing using trailing `--help`, reject attached and default-pager `-nO` requests through the production stdio MCP server with unchanged repository/config/helper/command-log state, run `-eFOO`, then close the client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_blocks_combined_grep_pager_options() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", None).await?;
     repository
         .commit("value.txt", "FOO\nneedle\n", "fixture")
         .await?;
@@ -3528,24 +3110,19 @@ async fn real_git_mcp_blocks_combined_grep_pager_options() -> TestResult<()> {
     let marker = helper_directory.path().join("pager-ran");
     write_marker_script(&pager)?;
     repository
-        .git(&[
-            "config",
-            "--local",
-            "pager.grep",
-            pager.to_string_lossy().as_ref(),
-        ])
+        .cfg("pager.grep", pager.to_string_lossy().as_ref())
         .await?;
 
     let attached_pager_argument = format!("-nO{}", pager.display());
-    let native_probes = [
-        vec!["grep".to_string(), attached_pager_argument.clone()],
-        vec!["grep".to_string(), "-nO".to_string()],
-    ];
-    for probe in native_probes {
-        let output = native_git_help_probe(&repository, &probe, &marker).await?;
-        assert_native_git_help_usage(&output, &probe);
-        assert!(!marker.exists());
-    }
+    assert_help_probes(
+        &repository,
+        &[
+            &["grep", attached_pager_argument.as_str()],
+            &["grep", "-nO"],
+        ],
+        &marker,
+    )
+    .await?;
 
     let config_path = repository.path.join(".git/config");
     let config_before = std::fs::read(&config_path)?;
@@ -3559,27 +3136,21 @@ async fn real_git_mcp_blocks_combined_grep_pager_options() -> TestResult<()> {
     .await?;
     let commands_before = client.git_shim.read_commands()?;
     for args in [
-        vec![attached_pager_argument, "needle".to_string()],
-        vec!["-nO".to_string(), "needle".to_string()],
+        &[attached_pager_argument.as_str(), "needle"][..],
+        &["-nO", "needle"],
     ] {
-        let result = client.call_args("grep", &args, &repository).await?;
+        let result = client.call("grep", args, &repository).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert_eq!(snapshot(&repository, None).await?, before);
         assert_eq!(std::fs::read(&config_path)?, config_before);
-        assert!(!marker.exists(), "a combined pager option ran the helper");
+        assert!(!marker.exists());
         assert_eq!(client.git_shim.read_commands()?, commands_before);
     }
 
     let safe_pattern = client.call("grep", &["-eFOO"], &repository).await?;
-    assert!(
-        safe_pattern.is_success(),
-        "grep -eFOO failed: {safe_pattern:?}"
-    );
+    assert!(safe_pattern.is_success(), "{safe_pattern:?}");
     assert_git_output_contains(&safe_pattern, "FOO");
-    assert!(
-        !marker.exists(),
-        "the safe pattern request invoked the pager"
-    );
+    assert!(!marker.exists());
     assert_eq!(snapshot(&repository, None).await?, before);
     assert_eq!(std::fs::read(&config_path)?, config_before);
     assert!(
@@ -3587,8 +3158,7 @@ async fn real_git_mcp_blocks_combined_grep_pager_options() -> TestResult<()> {
             .git_shim
             .read_commands()?
             .lines()
-            .any(|line| line.contains(" <grep> <-eFOO>")),
-        "the legitimate pattern request did not reach native Git"
+            .any(|line| line.contains(" <grep> <-eFOO>"))
     );
     client.close().await?;
     Ok(())
@@ -3616,13 +3186,12 @@ async fn real_git_mcp_blocks_commit_hook_reenable_options() -> TestResult<()> {
     let marker = helper_directory.path().join("pre-commit-ran");
     write_marker_script(&local.path.join(".git/hooks/pre-commit"))?;
     let marker_path = marker.to_string_lossy().into_owned();
-    let probe = [
-        "commit".to_string(),
-        "--no-verify".to_string(),
-        "--no-no-verify".to_string(),
-    ];
-    let output = native_git_help_probe(&local, &probe, &marker).await?;
-    assert_native_git_help_usage(&output, &probe);
+    assert_help_probes(
+        &local,
+        &[&["commit", "--no-verify", "--no-no-verify"]],
+        &marker,
+    )
+    .await?;
 
     let config_path = local.path.join(".git/config");
     let config_before = std::fs::read(&config_path)?;
@@ -3635,27 +3204,15 @@ async fn real_git_mcp_blocks_commit_hook_reenable_options() -> TestResult<()> {
     .await?;
     let commands_before = client.git_shim.read_commands()?;
     for args in [
-        vec![
-            "--verify".to_string(),
-            "-m".to_string(),
-            "unsafe".to_string(),
-        ],
-        vec!["--ver".to_string(), "-m".to_string(), "unsafe".to_string()],
-        vec![
-            "--no-verify".to_string(),
-            "--no-no-verify".to_string(),
-            "-m".to_string(),
-            "unsafe".to_string(),
-        ],
+        &["--verify", "-m", "unsafe"][..],
+        &["--ver", "-m", "unsafe"],
+        &["--no-verify", "--no-no-verify", "-m", "unsafe"],
     ] {
-        let result = client.call_args("commit", &args, &local).await?;
+        let result = client.call("commit", args, &local).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert_eq!(snapshot(&local, None).await?, before);
         assert_eq!(std::fs::read(&config_path)?, config_before);
-        assert!(
-            !marker.exists(),
-            "a blocked commit invoked its pre-commit hook"
-        );
+        assert!(!marker.exists());
         assert_eq!(client.git_shim.read_commands()?, commands_before);
     }
 
@@ -3667,23 +3224,14 @@ async fn real_git_mcp_blocks_commit_hook_reenable_options() -> TestResult<()> {
         )
         .await?;
     assert_ne!(local.head().await?, before.head);
-    assert!(
-        !marker.exists(),
-        "the safe commit invoked its pre-commit hook"
-    );
+    assert!(!marker.exists());
     assert_eq!(std::fs::read(&config_path)?, config_before);
-    let commit_commands = client
-        .git_shim
-        .read_commands()?
-        .lines()
-        .filter(|line| line.contains(" <commit> "))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let commit_commands = client.commit_commands()?;
     assert!(
         commit_commands.len() == 1
             && commit_commands[0]
                 .contains(" <commit> <--no-verify> <--no-verify> <-m> <safe explicit no-verify>"),
-        "the server-owned commit suppression or caller option was omitted: {commit_commands:?}"
+        "{commit_commands:?}"
     );
     client.close().await?;
     Ok(())
@@ -3701,12 +3249,7 @@ async fn real_git_mcp_blocks_commit_hook_reenable_options() -> TestResult<()> {
 // Flow: create a real allowlisted repository with an ignored fake-secret fixture and marker pre-commit hook; verify native add/commit parser behavior only with trailing --help probes; reject force-add and blocked commit clusters through the production stdio MCP server and compare refs/index/all file contents/current branch/helper/command state; commit tracked edits with blocked spellings and an exact `--no-verify` token in consumed message values, then assert the messages are preserved, the hook did not run, and server-owned --no-verify precedes caller arguments.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
-    repository
-        .git(&["remote", "add", "origin", REMOTE_URL])
-        .await?;
+    let repository = TempRepository::init_with_origin("main", Some(REMOTE_URL)).await?;
     std::fs::write(repository.path.join(".gitignore"), "fake-secret.txt\n")?;
     std::fs::write(repository.path.join("tracked.txt"), "initial\n")?;
     repository
@@ -3720,23 +3263,16 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
     let marker = helper_directory.path().join("pre-commit-ran");
     write_marker_script(&repository.path.join(".git/hooks/pre-commit"))?;
     let marker_path = marker.to_string_lossy().into_owned();
-    let native_probes = [
-        vec![
-            "add".to_string(),
-            "-vf".to_string(),
-            "fake-secret.txt".to_string(),
+    assert_help_probes(
+        &repository,
+        &[
+            &["add", "-vf", "fake-secret.txt"],
+            &["commit", "-acHEAD"],
+            &["commit", "-am", "message with f"],
         ],
-        vec!["commit".to_string(), "-acHEAD".to_string()],
-        vec![
-            "commit".to_string(),
-            "-am".to_string(),
-            "message with f".to_string(),
-        ],
-    ];
-    for probe in native_probes {
-        let output = native_git_help_probe(&repository, &probe, &marker).await?;
-        assert_native_git_help_usage(&output, &probe);
-    }
+        &marker,
+    )
+    .await?;
 
     let config_path = repository.path.join(".git/config");
     let config_before = std::fs::read(&config_path)?;
@@ -3746,8 +3282,7 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
         repository
             .text(&["ls-files", "--", "fake-secret.txt"])
             .await?
-            .is_empty(),
-        "the ignored fake-secret fixture unexpectedly entered the index"
+            .is_empty()
     );
 
     let client = start_client_with_environment(
@@ -3757,15 +3292,14 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
     )
     .await?;
     let commands_before = client.git_shim.read_commands()?;
-    let blocked_requests: &[(&str, &[&str])] = &[
-        ("add", &["-vf", "fake-secret.txt"]),
+    for &(command, args) in &[
+        ("add", &["-vf", "fake-secret.txt"][..]),
         ("commit", &["-acHEAD"]),
         ("commit", &["-afmblocked"]),
         ("commit", &["-aD"]),
         ("commit", &["-ad"]),
         ("commit", &["-aB"]),
-    ];
-    for &(command, args) in blocked_requests {
+    ] {
         let result = client.call(command, args, &repository).await?;
         assert_blocked(&result, "Blocked dangerous git argument");
         assert_eq!(snapshot(&repository, None).await?, before);
@@ -3775,10 +3309,9 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
             repository
                 .text(&["ls-files", "--", "fake-secret.txt"])
                 .await?
-                .is_empty(),
-            "a blocked force-add changed the index"
+                .is_empty()
         );
-        assert!(!marker.exists(), "a blocked commit invoked its hook");
+        assert!(!marker.exists());
         assert_eq!(client.git_shim.read_commands()?, commands_before);
     }
 
@@ -3792,45 +3325,30 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
         message
     );
     assert!(
-        !marker.exists(),
-        "the safe commit invoked its pre-commit hook"
+        !marker.exists()
+            && std::fs::read(&ignored_file)? == ignored_before
+            && repository
+                .text(&["ls-files", "--", "fake-secret.txt"])
+                .await?
+                .is_empty()
+            && std::fs::read(&config_path)? == config_before
     );
-    assert_eq!(std::fs::read(&ignored_file)?, ignored_before);
-    assert!(
-        repository
-            .text(&["ls-files", "--", "fake-secret.txt"])
-            .await?
-            .is_empty(),
-        "the ignored fake-secret fixture was added to the index"
-    );
-    assert_eq!(std::fs::read(&config_path)?, config_before);
-    let message_option_value = "--no-verify";
     std::fs::write(repository.path.join("tracked.txt"), "updated again\n")?;
     client
-        .ok("commit", &["-am", message_option_value], &repository)
+        .ok("commit", &["-am", "--no-verify"], &repository)
         .await?;
     assert_eq!(
         repository.text(&["log", "-1", "--format=%s"]).await?,
-        message_option_value
+        "--no-verify"
     );
-    assert!(
-        !marker.exists(),
-        "a message value disabled hook suppression"
-    );
-    assert_eq!(std::fs::read(&config_path)?, config_before);
+    assert!(!marker.exists() && std::fs::read(&config_path)? == config_before);
 
-    let commit_commands = client
-        .git_shim
-        .read_commands()?
-        .lines()
-        .filter(|line| line.contains(" <commit> "))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let commit_commands = client.commit_commands()?;
     assert!(
         commit_commands.len() == 2
             && commit_commands[0].contains(" <commit> <--no-verify> <-am> <message with f")
             && commit_commands[1].contains(" <commit> <--no-verify> <-am> <--no-verify>"),
-        "server-owned hook suppression was confused with message text: {commit_commands:?}"
+        "{commit_commands:?}"
     );
     client.close().await?;
     Ok(())
@@ -3846,15 +3364,10 @@ async fn real_git_mcp_blocks_mutation_short_option_clusters() -> TestResult<()> 
 // Flow: create a real allowlisted repository with staged changes and marker pre-commit/commit-msg hooks; verify native abbreviations only with trailing `--help` probes; reject long-option prefixes through the production stdio MCP server without changing staged state; commit with canonical separate and attached value-taking forms, a caller-supplied duplicate suppression option, and a `--no-verify` pathspec after `--`; assert exact commit data, captured argv ordering, absent hook markers, then close the client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", Some(REMOTE_URL)).await?;
     repository
-        .git(&["remote", "add", "origin", REMOTE_URL])
+        .commit("tracked.txt", "initial\n", "initial")
         .await?;
-    std::fs::write(repository.path.join("tracked.txt"), "initial\n")?;
-    repository.git(&["add", "--", "tracked.txt"]).await?;
-    repository.git(&["commit", "-m", "initial"]).await?;
 
     let helper_directory = tempfile::tempdir()?;
     let marker = helper_directory.path().join("commit-hook-ran");
@@ -3862,26 +3375,20 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
         write_marker_script(&repository.path.join(".git/hooks").join(hook))?;
     }
     let marker_path = marker.to_string_lossy().into_owned();
-    let native_probes = [
-        vec![
-            "commit".to_string(),
-            "--mess".to_string(),
-            "--no-verify".to_string(),
+    assert_help_probes(
+        &repository,
+        &[
+            &["commit", "--mess", "--no-verify"],
+            &[
+                "commit",
+                "--auth",
+                "Abbreviated Author <abbreviated@example.invalid>",
+            ],
         ],
-        vec![
-            "commit".to_string(),
-            "--auth".to_string(),
-            "Abbreviated Author <abbreviated@example.invalid>".to_string(),
-        ],
-    ];
-    for probe in native_probes {
-        let output = native_git_help_probe(&repository, &probe, &marker).await?;
-        assert_native_git_help_usage(&output, &probe);
-    }
-    assert!(
-        !marker.exists(),
-        "native --help probes invoked a commit hook"
-    );
+        &marker,
+    )
+    .await?;
+    assert!(!marker.exists());
 
     let client = start_client_with_environment(
         true,
@@ -3914,13 +3421,9 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
     assert_eq!(snapshot(&repository, None).await?, before_rejected_aliases);
     assert_eq!(
         client.git_shim.read_commands()?,
-        commands_before_rejected_aliases,
-        "a noncanonical commit value-taking option reached native Git"
+        commands_before_rejected_aliases
     );
-    assert!(
-        !marker.exists(),
-        "a rejected abbreviation invoked a commit hook"
-    );
+    assert!(!marker.exists());
 
     let author = "Canonical Value Author <canonical@example.invalid>";
     client
@@ -3940,42 +3443,31 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
             .await?,
         author
     );
-    assert!(
-        !marker.exists(),
-        "canonical value-taking options ran a commit hook"
-    );
+    assert!(!marker.exists());
 
-    std::fs::write(repository.path.join("tracked.txt"), "attached value\n")?;
-    repository.git(&["add", "--", "tracked.txt"]).await?;
-    client
-        .ok("commit", &["--message=attached --no-verify"], &repository)
-        .await?;
-    assert_eq!(
-        repository.text(&["log", "-1", "--format=%s"]).await?,
-        "attached --no-verify"
-    );
-    assert!(
-        !marker.exists(),
-        "an attached message value ran a commit hook"
-    );
-
-    std::fs::write(
-        repository.path.join("tracked.txt"),
-        "explicit suppression\n",
-    )?;
-    repository.git(&["add", "--", "tracked.txt"]).await?;
-    client
-        .ok(
-            "commit",
+    for (file, contents, args, expected_subject) in [
+        (
+            "tracked.txt",
+            "attached value\n",
+            &["--message=attached --no-verify"][..],
+            "attached --no-verify",
+        ),
+        (
+            "tracked.txt",
+            "explicit suppression\n",
             &["--no-verify", "-m", "caller supplied suppression"],
-            &repository,
-        )
-        .await?;
-    assert_eq!(
-        repository.text(&["log", "-1", "--format=%s"]).await?,
-        "caller supplied suppression"
-    );
-    assert!(!marker.exists(), "duplicate suppression ran a commit hook");
+            "caller supplied suppression",
+        ),
+    ] {
+        std::fs::write(repository.path.join(file), contents)?;
+        repository.git(&["add", "--", file]).await?;
+        client.ok("commit", args, &repository).await?;
+        assert_eq!(
+            repository.text(&["log", "-1", "--format=%s"]).await?,
+            expected_subject
+        );
+        assert!(!marker.exists());
+    }
 
     std::fs::write(repository.path.join("--no-verify"), "literal pathspec\n")?;
     repository.git(&["add", "--", "--no-verify"]).await?;
@@ -3992,18 +3484,9 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
             .await?,
         "--no-verify"
     );
-    assert!(
-        !marker.exists(),
-        "a post-separator pathspec ran a commit hook"
-    );
+    assert!(!marker.exists());
 
-    let commit_commands = client
-        .git_shim
-        .read_commands()?
-        .lines()
-        .filter(|line| line.contains(" <commit> "))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let commit_commands = client.commit_commands()?;
     assert!(
         commit_commands.len() == 4
             && commit_commands[0]
@@ -4016,7 +3499,7 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
             )
             && commit_commands[3]
                 .contains(" <commit> <--no-verify> <-m> <pathspec commit> <--> <--no-verify>"),
-        "server-owned hook suppression or caller values were misplaced: {commit_commands:?}"
+        "{commit_commands:?}"
     );
     client.close().await?;
     Ok(())
@@ -4030,9 +3513,7 @@ async fn real_git_mcp_suppresses_hooks_independently_of_commit_option_values() -
 // Flow: configure a binary diff driver with a marker textconv command, prove the fixture runs with a direct explicit-textconv Git command, then call diff/log/show through the production server and assert successful results, absent marker, and the server-owned native options in captured argv.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_git_mcp_disables_configured_read_diff_helpers() -> TestResult<()> {
-    let repository = TempRepository::new()?;
-    repository.git(&["init", "--initial-branch=main"]).await?;
-    configure_identity(&repository.path).await?;
+    let repository = TempRepository::init_with_origin("main", None).await?;
     std::fs::write(
         repository.path.join(".gitattributes"),
         "*.bin diff=protected\n",
@@ -4047,43 +3528,35 @@ async fn real_git_mcp_disables_configured_read_diff_helpers() -> TestResult<()> 
 
     let marker_directory = tempfile::tempdir()?;
     let marker = marker_directory.path().join("textconv-ran");
-    let textconv = format!("touch {}", marker.display());
     repository
-        .git(&["config", "--local", "diff.protected.textconv", &textconv])
-        .await?;
-    let baseline = repository
-        .output(&["diff", "--textconv", "HEAD^", "HEAD", "--", "value.bin"])
+        .cfg(
+            "diff.protected.textconv",
+            &format!("touch {}", marker.display()),
+        )
         .await?;
     assert!(
-        baseline.status.success(),
-        "textconv fixture failed: {baseline:?}"
-    );
-    assert!(
-        marker.exists(),
-        "the configured textconv fixture did not run"
+        repository
+            .output(&["diff", "--textconv", "HEAD^", "HEAD", "--", "value.bin"])
+            .await?
+            .status
+            .success()
+            && marker.exists()
     );
     std::fs::remove_file(&marker)?;
 
     let client = start_client(false).await?;
     for (command, args) in [
-        ("diff", vec!["HEAD^", "HEAD", "--", "value.bin"]),
-        ("log", vec!["-p", "-1"]),
-        ("show", vec!["HEAD"]),
+        ("diff", &["HEAD^", "HEAD", "--", "value.bin"][..]),
+        ("log", &["-p", "-1"]),
+        ("show", &["HEAD"]),
     ] {
-        let result = client.call(command, &args, &repository).await?;
-        assert!(result.is_success(), "{command} failed: {result:?}");
+        client.ok(command, args, &repository).await?;
     }
-    assert!(
-        !marker.exists(),
-        "the configured textconv helper was invoked"
-    );
+    assert!(!marker.exists());
     let command_log = client.git_shim.read_commands()?;
     for command in ["diff", "log", "show"] {
         let expected = format!("<{command}> <--no-ext-diff> <--no-textconv>");
-        assert!(
-            command_log.lines().any(|line| line.contains(&expected)),
-            "native {command} argv omitted forced helper-suppression flags:\n{command_log}"
-        );
+        assert!(command_log.lines().any(|line| line.contains(&expected)));
     }
     client.close().await?;
     Ok(())
@@ -4126,9 +3599,8 @@ async fn real_git_mcp_disables_fetch_and_pull_submodule_recursion() -> TestResul
             "module",
         ])
         .await?;
-    let submodule_worktree = local.path.join("module");
     assert_eq!(
-        git_text(&submodule_worktree, &["rev-parse", "HEAD"]).await?,
+        local.text(&["-C", "module", "rev-parse", "HEAD"]).await?,
         submodule_base
     );
     local
@@ -4164,7 +3636,8 @@ async fn real_git_mcp_disables_fetch_and_pull_submodule_recursion() -> TestResul
         parent_tip
     );
     assert!(
-        !run_git_output(&submodule_worktree, &["cat-file", "-e", &submodule_tip])
+        !local
+            .output(&["-C", "module", "cat-file", "-e", &submodule_tip])
             .await?
             .status
             .success(),
@@ -4174,12 +3647,13 @@ async fn real_git_mcp_disables_fetch_and_pull_submodule_recursion() -> TestResul
     client.ok("pull", &["--ff-only"], &local).await?;
     assert_eq!(local.head().await?, parent_tip);
     assert_eq!(
-        git_text(&submodule_worktree, &["rev-parse", "HEAD"]).await?,
+        local.text(&["-C", "module", "rev-parse", "HEAD"]).await?,
         submodule_base,
         "pull updated the submodule worktree"
     );
     assert!(
-        !run_git_output(&submodule_worktree, &["cat-file", "-e", &submodule_tip])
+        !local
+            .output(&["-C", "module", "cat-file", "-e", &submodule_tip])
             .await?
             .status
             .success(),

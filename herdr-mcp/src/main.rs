@@ -2,7 +2,6 @@
 
 use clap::Parser;
 use herdr_mcp::{HerdrServer, serve_http, validate_bind, validate_session};
-use rmcp::{ServiceExt, transport::stdio};
 use std::time::Duration;
 
 #[derive(Debug, Parser)]
@@ -51,7 +50,6 @@ async fn main() -> anyhow::Result<()> {
         let address = validate_bind(&bind)?;
         serve_http(address, server).await
     } else {
-        server.serve(stdio()).await?.waiting().await?;
-        Ok(())
+        cmd_mcp::serve_mcp(None, "herdr_mcp", server).await
     }
 }

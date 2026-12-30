@@ -1,111 +1,24 @@
 #![cfg(unix)]
 //! Production stdio tests with a deterministic installed-CLI substitute.
 
-use rmcp::serde_json::{self, Value, json};
-use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration};
+use serde_json::{Value, json};
+use std::{ffi::OsStr, path::Path, time::Duration};
 use tempfile::TempDir;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-};
+use test_support::{mcp, process};
+use tokio::process::Command;
 
-struct Client {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    id: u64,
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn start_blender(path: &OsStr, cwd: &Path, args: &[&str]) -> mcp::Client {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_blender-mcp"));
+    command.args(args).env("PATH", path).current_dir(cwd);
+    mcp::spawn_stdio(command).await.unwrap()
 }
 
-impl Client {
-    async fn start(path: &str, cwd: &Path) -> Self {
-        Self::start_mode(path, cwd, &[]).await
-    }
-
-    async fn start_mode(path: &str, cwd: &Path, args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_blender-mcp"))
-            .args(args)
-            .env("PATH", path)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let mut client = Self {
-            child,
-            input,
-            output,
-            id: 0,
-        };
-        let response = client
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion":"2025-11-25",
-                    "capabilities":{},
-                    "clientInfo":{"name":"blender-e2e","version":"1"}
-                }),
-            )
-            .await;
-        assert!(response.get("error").is_none(), "{response}");
-        client
-            .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-            .await;
-        client
-    }
-
-    async fn send(&mut self, value: Value) {
-        self.input
-            .write_all(format!("{value}\n").as_bytes())
-            .await
-            .unwrap();
-        self.input.flush().await.unwrap();
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let id = self.id;
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await;
-        loop {
-            let mut line = String::new();
-            let count =
-                tokio::time::timeout(Duration::from_secs(30), self.output.read_line(&mut line))
-                    .await
-                    .expect("MCP response timed out")
-                    .unwrap();
-            assert_ne!(count, 0, "server exited before responding");
-            let response: Value = serde_json::from_str(&line).unwrap();
-            if response["id"] == id {
-                return response;
-            }
-        }
-    }
-
-    async fn call(&mut self, arguments: Value) -> String {
-        let response = self
-            .request(
-                "tools/call",
-                json!({
-                    "name":"blender_command", "arguments":arguments
-                }),
-            )
-            .await;
-        assert!(response.get("error").is_none(), "{response}");
-        assert_ne!(response["result"]["isError"], true, "{response}");
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-
-    async fn close(mut self) {
-        self.child.kill().await.unwrap();
-        self.child.wait().await.unwrap();
-    }
+async fn call_blender(client: &mcp::Client, arguments: Value) -> String {
+    let result = mcp::call_tool(client, "blender_command", arguments, TIMEOUT).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    result.content[0].as_text().unwrap().text.clone()
 }
 
 // Requirement: (CMD-017) | specs/cmd/spec.md#requirement-cmd-017-dual-mode-mcp-tool-exposure
@@ -119,11 +32,14 @@ impl Client {
 #[tokio::test]
 async fn tool_mode_startup_and_result_presentation() {
     let binary = env!("CARGO_BIN_EXE_blender-mcp");
-    let help = std::process::Command::new(binary)
-        .arg("--help")
-        .output()
-        .unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
+    let help = String::from_utf8(
+        std::process::Command::new(binary)
+            .arg("--help")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
     for text in ["--tool-mode", "direct", "codemode"] {
         assert!(help.contains(text), "{help}");
     }
@@ -135,59 +51,49 @@ async fn tool_mode_startup_and_result_presentation() {
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid"));
 
     let temp = TempDir::new().unwrap();
-    let fake = temp.path().join("blender");
-    std::fs::write(
-        &fake,
+    process::write_executable_script(
+        &temp.path().join("blender"),
         "#!/bin/sh\nprintf 'fixture stdout\\n'\nprintf 'fixture stderr\\n' >&2\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        temp.path().display(),
-        std::env::var("PATH").unwrap_or_default()
     );
-    let mut baseline = None;
-    let mut direct_error = None;
-    for (mode, flags) in [
-        ("default", vec![]),
-        ("direct", vec!["--tool-mode", "direct"]),
-        ("codemode", vec!["--tool-mode", "codemode"]),
-    ] {
-        let mut client = Client::start_mode(&path, temp.path(), &flags).await;
-        let tools = client.request("tools/list", json!({})).await["result"]["tools"].clone();
-        assert_eq!(tools.as_array().unwrap().len(), 1);
-        assert_eq!(tools[0]["name"], "blender_command");
-        if let Some(expected) = &baseline {
-            assert_eq!(&tools, expected);
-        } else {
-            baseline = Some(tools);
-        }
-        let success = client.call(json!({"args":[]})).await;
-        let error = client
-            .call(json!({"args":[], "cwd":temp.path().join("missing")}))
-            .await;
-        if mode == "codemode" {
-            let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
-            assert_eq!(success.exit_code, Some(0));
-            assert_eq!(success.output.concat(), "fixture stdout\n");
-            assert_eq!(success.stderr.concat(), "fixture stderr\n");
-            let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
-            assert!(error.error.unwrap().contains("Invalid cwd"));
-        } else {
-            assert_eq!(
-                success,
-                "exit_code: 0\n\nstdout:\nfixture stdout\n\n\nstderr:\nfixture stderr\n"
-            );
-            assert!(error.starts_with("error: Invalid cwd"));
-            if let Some(expected) = &direct_error {
-                assert_eq!(&error, expected);
+    let path = process::prepend_path(temp.path(), std::env::var_os("PATH"));
+    let run_mode = |mode: &'static str, flags: &'static [&'static str]| {
+        let path = path.clone();
+        let dir = temp.path().to_path_buf();
+        async move {
+            let mut client = start_blender(&path, &dir, flags).await;
+            let tools = mcp::list_tools(&client).await;
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name.as_ref(), "blender_command");
+            let listing = serde_json::to_value(&tools).unwrap();
+            let success = call_blender(&client, json!({"args": []})).await;
+            let error =
+                call_blender(&client, json!({"args": [], "cwd": dir.join("missing")})).await;
+            if mode == "codemode" {
+                let success: cmd_mcp::CmdResult = serde_json::from_str(&success).unwrap();
+                assert_eq!(success.exit_code, Some(0));
+                assert_eq!(success.output.concat(), "fixture stdout\n");
+                assert_eq!(success.stderr.concat(), "fixture stderr\n");
+                let error: cmd_mcp::CmdResult = serde_json::from_str(&error).unwrap();
+                assert!(error.error.unwrap().contains("Invalid cwd"));
             } else {
-                direct_error = Some(error);
+                assert_eq!(
+                    success,
+                    "exit_code: 0\n\nstdout:\nfixture stdout\n\n\nstderr:\nfixture stderr\n"
+                );
+                assert!(error.starts_with("error: Invalid cwd"));
             }
+            client.close().await.unwrap();
+            (listing, error)
         }
-        client.close().await;
-    }
+    };
+    let (def, dir, code) = tokio::join!(
+        run_mode("default", &[]),
+        run_mode("direct", &["--tool-mode", "direct"]),
+        run_mode("codemode", &["--tool-mode", "codemode"]),
+    );
+    assert_eq!(def.0, dir.0);
+    assert_eq!(def.0, code.0);
+    assert_eq!(def.1, dir.1);
 }
 
 // Requirement: (BLENDER-001) | specs/blender/spec.md#requirement-blender-001-blender-cli-execution
@@ -211,22 +117,18 @@ async fn literal_arguments_cwd_and_results_over_stdio() {
     let temp = TempDir::new().unwrap();
     let bin = temp.path().join("bin");
     let work = temp.path().join("work");
-    std::fs::create_dir(&bin).unwrap();
     std::fs::create_dir(&work).unwrap();
     let executable = bin.join("blender");
-    std::fs::write(&executable, "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'argc=%s\\n' \"$#\"\nfor arg in \"$@\"; do printf 'arg=<%s>\\n' \"$arg\"; done\nprintf 'fixture stderr\\n' >&2\ncase \"$1\" in fail) exit 23;; esac\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
+    process::write_executable_script(
+        &executable,
+        "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'argc=%s\\n' \"$#\"\nfor arg in \"$@\"; do printf 'arg=<%s>\\n' \"$arg\"; done\nprintf 'fixture stderr\\n' >&2\ncase \"$1\" in fail) exit 23;; esac\n",
     );
-    let mut client = Client::start(&path, temp.path()).await;
-    let tools = client.request("tools/list", json!({})).await;
-    let listed = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed.len(), 1, "{tools}");
-    assert_eq!(listed[0]["name"], "blender_command");
-    let schema = &listed[0]["inputSchema"];
+    let path = process::prepend_path(&bin, std::env::var_os("PATH"));
+    let mut client = start_blender(&path, temp.path(), &[]).await;
+    let listed = mcp::list_tools(&client).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name.as_ref(), "blender_command");
+    let schema = &listed[0].input_schema;
     assert_eq!(schema["properties"]["args"]["type"], "array");
     assert_eq!(schema["properties"]["args"]["items"]["type"], "string");
     assert!(
@@ -236,41 +138,42 @@ async fn literal_arguments_cwd_and_results_over_stdio() {
             .contains(&json!("args"))
     );
     assert!(schema["properties"].get("cwd").is_some());
+
     let sentinel = temp.path().join("injected");
     let injection = format!("$(touch {})", sentinel.display());
-    let result = client.call(json!({"args":["--background", "", "space here", injection, "--python-expr", "print('hello')"]})).await;
-    assert!(result.contains("exit_code: 0"), "{result}");
-    assert!(
-        result.contains(&format!(
-            "cwd={}",
-            temp.path().canonicalize().unwrap().display()
-        )),
-        "{result}"
-    );
-    assert!(
-        result.contains("argc=6\narg=<--background>\narg=<>\narg=<space here>"),
-        "{result}"
-    );
-    assert!(result.contains(&format!("arg=<{injection}>")), "{result}");
-    assert!(
-        result.contains("arg=<--python-expr>\narg=<print('hello')>"),
-        "{result}"
-    );
-    assert!(result.contains("stderr:\nfixture stderr"), "{result}");
+    let result = call_blender(
+        &client,
+        json!({"args":["--background", "", "space here", injection, "--python-expr", "print('hello')"]}),
+    )
+    .await;
+    for needle in [
+        "exit_code: 0".to_owned(),
+        format!("cwd={}", temp.path().canonicalize().unwrap().display()),
+        "argc=6\narg=<--background>\narg=<>\narg=<space here>".to_owned(),
+        format!("arg=<{injection}>"),
+        "arg=<--python-expr>\narg=<print('hello')>".to_owned(),
+        "stderr:\nfixture stderr".to_owned(),
+    ] {
+        assert!(result.contains(&needle), "missing {needle:?} in {result}");
+    }
     assert!(!sentinel.exists());
-    let result = client.call(json!({"args":["fail"],"cwd":work})).await;
-    assert!(result.contains("exit_code: 23"), "{result}");
+
+    let result = call_blender(&client, json!({"args":["fail"],"cwd":work})).await;
+    assert!(
+        result.contains("exit_code: 23")
+            && result.contains("argc=1\narg=<fail>")
+            && result.contains("stderr:\nfixture stderr"),
+        "{result}"
+    );
     assert!(
         result.contains(&format!("cwd={}", work.canonicalize().unwrap().display())),
         "{result}"
     );
-    assert!(result.contains("argc=1\narg=<fail>"), "{result}");
-    assert!(result.contains("stderr:\nfixture stderr"), "{result}");
     for invalid in [temp.path().join("missing"), executable] {
-        let result = client.call(json!({"args":[],"cwd":invalid})).await;
+        let result = call_blender(&client, json!({"args":[],"cwd":invalid})).await;
         assert!(result.contains("Invalid cwd"), "{result}");
     }
-    client.close().await;
+    client.close().await.unwrap();
 }
 
 // Requirement: (BLENDER-001) | specs/blender/spec.md#requirement-blender-001-blender-cli-execution
@@ -281,15 +184,11 @@ async fn literal_arguments_cwd_and_results_over_stdio() {
 // Flow: when Blender is installed, call it through the production stdio server, inspect output, and stop it.
 #[tokio::test]
 async fn real_blender_headless_python_when_installed() {
-    let path = std::env::var("PATH").unwrap_or_default();
     match std::process::Command::new("blender")
         .arg("--version")
         .output()
     {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("Skipping real Blender smoke: blender not found on PATH");
-            return;
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("failed to probe installed Blender: {error}"),
         Ok(output) => assert!(
             output.status.success(),
@@ -297,13 +196,22 @@ async fn real_blender_headless_python_when_installed() {
         ),
     }
     let temp = TempDir::new().unwrap();
-    let mut client = Client::start(&path, temp.path()).await;
-    let result = client
-        .call(json!({"args":["--background","--factory-startup","--python-expr","print('BLENDER_MCP_SMOKE_OK')"]}))
-        .await;
-    assert!(result.contains("exit_code: 0"), "{result}");
-    assert!(result.contains("BLENDER_MCP_SMOKE_OK"), "{result}");
-    client.close().await;
+    let mut client = start_blender(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        temp.path(),
+        &[],
+    )
+    .await;
+    let result = call_blender(
+        &client,
+        json!({"args":["--background","--factory-startup","--python-expr","print('BLENDER_MCP_SMOKE_OK')"]}),
+    )
+    .await;
+    assert!(
+        result.contains("exit_code: 0") && result.contains("BLENDER_MCP_SMOKE_OK"),
+        "{result}"
+    );
+    client.close().await.unwrap();
 }
 
 // Requirement: (TRANS-003) | specs/transport/spec.md#requirement-trans-003-per-server-http-loopback-policies

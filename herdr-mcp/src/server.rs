@@ -177,6 +177,10 @@ impl HerdrServer {
         cmd_mcp::run_cmd(&mut native, "herdr_mcp", "herdr", self.timeout, None).await
     }
 
+    fn find_tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.iter().find(|tool| tool.name.as_ref() == name)
+    }
+
     async fn create_default_worktree(
         &self,
         create: CreateArgs,
@@ -208,10 +212,7 @@ impl ServerHandler for HerdrServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools
-            .iter()
-            .find(|tool| tool.name.as_ref() == name)
-            .cloned()
+        self.find_tool(name).cloned()
     }
 
     async fn list_tools(
@@ -228,7 +229,7 @@ impl ServerHandler for HerdrServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
-        if !self.tools.iter().any(|tool| tool.name.as_ref() == name) {
+        if self.find_tool(&name).is_none() {
             return Err(ErrorData::new(
                 ErrorCode(-32601),
                 format!("Unknown Herdr tool {name}"),

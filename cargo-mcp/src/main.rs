@@ -1,12 +1,11 @@
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, canonicalize_cwd, parse_timeout_seconds,
-    progress_reporter, run_cmd, serialize_execution_for_mode, serve_http,
+    progress_reporter, run_cmd, serialize_execution_for_mode, serve_mcp,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServiceExt, tool};
+use rmcp::{RoleServer, tool};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -227,17 +226,5 @@ async fn main() -> anyhow::Result<()> {
 
     eprintln!("cargo_mcp: starting MCP server");
 
-    if let Some(bind_addr) = cli.bind {
-        serve_http(&bind_addr, "cargo_mcp", move || {
-            Ok(CargoServer { timeout, tool_mode })
-        })
-        .await?;
-    } else {
-        CargoServer { timeout, tool_mode }
-            .serve(stdio())
-            .await?
-            .waiting()
-            .await?;
-    }
-    Ok(())
+    serve_mcp(cli.bind, "cargo_mcp", CargoServer { timeout, tool_mode }).await
 }

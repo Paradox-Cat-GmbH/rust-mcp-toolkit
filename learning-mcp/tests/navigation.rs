@@ -4,8 +4,7 @@
     reason = "consolidated end-to-end scenarios are long by design"
 )]
 
-mod common;
-use common::*;
+use crate::common::*;
 use serde_json::json;
 use std::fs;
 
@@ -208,19 +207,12 @@ fn reject_invalid_authored_navigation_without_writes() {
             _ => unreachable!(),
         };
         fs::write(&target, bad.as_bytes()).unwrap();
-        let snapshots: Vec<_> = source_paths(root.path())
-            .into_iter()
-            .chain([
-                root.path().join("subjects/README.md"),
-                root.path().join("subjects/cs/progress.md"),
-            ])
-            .map(|p| {
-                let b = fs::read(&p).unwrap();
-                (p, b)
-            })
-            .collect();
-        let invalid = client.call("validate", json!({"as_of":"2026-01-10"}));
-        let repair = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+        let snapshots = snapshot_files(
+            root.path(),
+            &["subjects/README.md", "subjects/cs/progress.md"],
+        );
+        let invalid = client.check();
+        let repair = client.repair();
         assert_eq!(invalid["valid"], false, "{case}: {invalid}");
         assert_eq!(invalid["issues"], repair["issues"]);
         assert_eq!(repair["changed_paths"], json!([]));
@@ -228,15 +220,8 @@ fn reject_invalid_authored_navigation_without_writes() {
         assert_eq!(issue["path"], path);
         assert!(issue["rule"].as_str().unwrap().starts_with("navigation."));
         assert!(issue["fix"].as_str().unwrap().contains("[Progress]"));
-        assert!(
-            !client.call("list_subjects", json!({"as_of":"2026-01-10"}))["issues"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        for (path, bytes) in snapshots {
-            assert_eq!(fs::read(path).unwrap(), bytes);
-        }
+        assert!(!client.subjects()["issues"].as_array().unwrap().is_empty());
+        assert_snapshot(&snapshots);
     }
 }
 
@@ -274,10 +259,7 @@ fn refuse_hidden_or_literal_navigation_boundaries() {
             let root = checkout();
             seed(root.path());
             let mut client = Client::new(root.path());
-            assert_eq!(
-                client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}))["valid"],
-                true
-            );
+            assert_eq!(client.repair()["valid"], true);
             let target = root.path().join(path);
             let original = fs::read_to_string(&target).unwrap();
             let start = original.find("<!-- LEARNING-MCP:").unwrap();
@@ -285,32 +267,19 @@ fn refuse_hidden_or_literal_navigation_boundaries() {
             modified.insert_str(start, &format!("{open}\n"));
             modified.push_str(&format!("\n{close}\n"));
             fs::write(&target, modified).unwrap();
-            let snapshots: Vec<_> = source_paths(root.path())
-                .into_iter()
-                .chain([
-                    root.path().join("subjects/README.md"),
-                    root.path().join("subjects/cs/progress.md"),
-                ])
-                .map(|p| {
-                    let b = fs::read(&p).unwrap();
-                    (p, b)
-                })
-                .collect();
-            let check = client.call("validate", json!({"as_of":"2026-01-10"}));
-            let repair = client.call("validate", json!({"repair":true,"as_of":"2026-01-10"}));
+            let snapshots = snapshot_files(
+                root.path(),
+                &["subjects/README.md", "subjects/cs/progress.md"],
+            );
+            let check = client.check();
+            let repair = client.repair();
             assert_eq!(check["valid"], false, "{path} {open}: {check}");
             assert_eq!(check["issues"], repair["issues"]);
             assert_eq!(repair["changed_paths"], json!([]));
             assert!(
-                check["issues"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|i| i["rule"] == "navigation.markers" || i["rule"] == "generated.markers")
+                has_rule(&check, "navigation.markers") || has_rule(&check, "generated.markers")
             );
-            for (p, bytes) in snapshots {
-                assert_eq!(fs::read(p).unwrap(), bytes);
-            }
+            assert_snapshot(&snapshots);
         }
     }
 }

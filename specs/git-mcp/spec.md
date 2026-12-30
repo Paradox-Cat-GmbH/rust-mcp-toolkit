@@ -91,7 +91,7 @@ argument (`-e`, `-f`, `-A`, `-B`, `-C`, and `-m`).
 - **WHEN** a server started without `--write` receives `git_command(command="log", args=["--oneline", "--all"], cwd="/repo")`
 - **THEN** `git -C /repo log --oneline --all` runs and the captured `CmdResult` is returned
 - **Implementation:** [`GitServer::git_command`](../../git-mcp/src/git_command/handler.rs)
-- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-001-b) Configured aliases are rejected
 - **WHEN** a request names an alias such as `co` or `ci` even on a `--write` server
@@ -115,7 +115,7 @@ argument (`-e`, `-f`, `-A`, `-B`, `-C`, and `-m`).
 - **WHEN** a read-only server receives `status` with `--short --branch` in a repository with an untracked file
 - **THEN** Git returns short status with branch information and the untracked file without requiring write permission
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-001-f) Branch mutation flags are blocked in every mode
 - **WHEN** a request uses `branch --unset-upstream`, `--set-upstream-to=<ref>`, an attached `-u<ref>`, `--edit-description`, or mixed `-vu<ref>` with or without `--write`
@@ -239,31 +239,31 @@ or updates; the overrides MUST NOT persistently modify repository config.
 - **WHEN** a push names a URL such as `https://github.com/owner/repo.git` instead of a configured remote
 - **THEN** the invocation is blocked because the target must be a configured remote name
 - **Implementation:** [`require_allowed_remote`](../../git-mcp/src/git_command/authorization.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-e) Unallowlisted push URLs are blocked
 - **WHEN** a push names a configured remote whose `remote.<name>.pushurl` resolves to a repository outside the allow-list
 - **THEN** the invocation is blocked with the outside-allowed-repository error before Git runs
 - **Implementation:** [`require_allowed_remote`](../../git-mcp/src/git_command/authorization.rs), [`github_repositories_for_remote`](../../git-mcp/src/git_command/authorization.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-f) Configured remote outside allow-list URL is blocked
 - **WHEN** a push names a configured remote with an additional `remote.<name>.url` that resolves to a repository outside the allow-list
 - **THEN** the invocation is blocked with the outside-allowed-repository error before Git runs
 - **Implementation:** [`require_allowed_remote`](../../git-mcp/src/git_command/authorization.rs), [`github_repositories_for_remote`](../../git-mcp/src/git_command/authorization.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-g) Ambiguous destinations are blocked
 - **WHEN** a configured remote has more than one distinct effective destination and every destination is allow-listed
 - **THEN** the invocation is blocked with an ambiguous-destinations error
 - **Implementation:** [`require_allowed_remote`](../../git-mcp/src/git_command/authorization.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-h) Selected fetch options and refspecs are blocked
 - **WHEN** a fetch supplies the tested `-p`/`-pt`, `--prune-tags` (with or without `=`), or `+main:topic` forms
 - **THEN** each invocation is blocked with `Blocked git fetch` wording
 - **Implementation:** [`check_fetch_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-i) Push flags beyond the allowlist are blocked
 - **WHEN** a push supplies a bare or incomplete lease, a malformed lease/refspec, `-f`, `-d`, `-fd`, `--receive-pack=...`, or a configured `remote.<selected>.push` refspec beginning with `+` or `:`
@@ -293,7 +293,7 @@ or updates; the overrides MUST NOT persistently modify repository config.
 - **WHEN** a `--write` server receives `git_command(command="fetch", args=["upstream"])` while the configured upstream fetch URL resolves outside the allow-list and the origin is allowed
 - **THEN** the request is rejected with the outside-allowed-repository error before Git fetches from upstream
 - **Implementation:** [`require_allowed_remote`](../../git-mcp/src/git_command/authorization.rs), [`github_repositories_for_remote`](../../git-mcp/src/git_command/authorization.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-002-n) Effective fetch and push URL rewrites are denied
 - **WHEN** a configured remote's native `insteadOf` rewrite redirects fetch or push outside the allow-list, or its `pushInsteadOf` rewrite redirects push outside the allow-list
@@ -356,7 +356,7 @@ remote. Bare `branch <name>` and `tag <name>` forms are blocked as mutations.
 - **WHEN** a `--write` server with a matching allow-list receives `git_command(command="switch", args=["--create", "feature"])`
 - **THEN** the switch runs after the remote gate authorizes `origin`
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-003-b) Exact main switch runs
 - **WHEN** a `--write` server receives `git_command(command="checkout", args=["main"])`
@@ -374,7 +374,7 @@ remote. Bare `branch <name>` and `tag <name>` forms are blocked as mutations.
 - **WHEN** a `--write` server receives `git_command(command="pull", args=["--ff-only"])` and the working directory is clean, the current branch is `main` or `master`, and its `branch.<actual-branch>.remote` resolves to an allow-listed repository
 - **THEN** the pull runs
 - **Implementation:** [`require_clean_default_branch_for_pull`](../../git-mcp/src/git_command/repository.rs), [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs) (asserts the positive clean `main` pull path; `master` is covered separately by GITMCP-003-k)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs) (asserts the positive clean `main` pull path; `master` is covered separately by GITMCP-003-k)
 
 #### Scenario: (GITMCP-003-e) Pull with other arguments is blocked
 - **WHEN** a pull supplies no arguments, `--rebase`, or a remote selection such as `--ff-only origin main`
@@ -386,7 +386,7 @@ remote. Bare `branch <name>` and `tag <name>` forms are blocked as mutations.
 - **WHEN** the working directory has an untracked change
 - **THEN** the pull is blocked with `Blocked git pull: the working directory must be clean`
 - **Implementation:** [`require_clean_default_branch_for_pull`](../../git-mcp/src/git_command/repository.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-003-g) Non-main branch blocks pull
 - **WHEN** the current branch is neither `main` nor `master` (or HEAD is detached)
@@ -398,7 +398,7 @@ remote. Bare `branch <name>` and `tag <name>` forms are blocked as mutations.
 - **WHEN** `branch.main.remote` resolves to a repository outside the allow list
 - **THEN** the pull is blocked with `Blocked git pull outside allowed repository`
 - **Implementation:** [`require_clean_default_branch_for_pull`](../../git-mcp/src/git_command/repository.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-003-i) Branch and tag mutations are blocked
 - **WHEN** `branch` or `tag` is called with a name argument
@@ -444,7 +444,7 @@ argument, or a second reference is blocked before git runs.
 - **WHEN** a `--write` server with a matching allow-list receives `git_command(command="stash", args=["push", "--include-untracked", "--message", "opencode-branch-setup"])`
 - **THEN** the stash push runs after the remote gate authorizes `origin`
 - **Implementation:** [`check_stash_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-004-b) Stash push variants are blocked
 - **WHEN** a stash push omits a flag, changes the message, or adds a path
@@ -456,7 +456,7 @@ argument, or a second reference is blocked before git runs.
 - **WHEN** the exact `stash apply --index` command is called without a stash reference
 - **THEN** the latest stash is applied, including its index and untracked state
 - **Implementation:** [`check_stash_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-004-d) Other stash operations are blocked
 - **WHEN** a request names `stash pop`, a second reference, `stash apply -p`, or a malformed reference such as `stash@{abc}`
@@ -514,7 +514,7 @@ or partial lease forms remain blocked.
 - **WHEN** branch creation uses `switch -b ... --discard-changes` or `checkout -b ... --discard-changes`
 - **THEN** each invocation is blocked with a discard-changes safety error
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_pushes_and_applies_stash_in_allowed_repository`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 `push`, `fetch`, `stash`, and `pull` run their command-specific checks before
 the global gate, so those commands may reject these forms earlier with their
@@ -530,7 +530,7 @@ own errors (GITMCP-002, GITMCP-003, GITMCP-004) instead of the global one.
 - **WHEN** a read-only client supplies `--branch` to `log` or `branch`, or supplies `--force` or `--discard-changes` alongside `status --branch`
 - **THEN** each invocation is blocked before execution and the repository branch remains unchanged
 - **Implementation:** [`check_git_safety`](../../git-mcp/src/git_command/safety.rs)
-- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/e2e_stash_apply.rs)
+- **Tests:** [`real_git_mcp_allows_status_branch_reporting`](../../git-mcp/tests/integration/e2e_stash_apply.rs)
 
 #### Scenario: (GITMCP-005-d) Global blocked options reject prefixes and attached values
 - **WHEN** a request supplies a Git-accepted noncanonical long-option prefix, an attached value for a blocked option, or a repeated-negation form that enables a blocked feature

@@ -2,7 +2,6 @@ use super::MergePayload;
 use super::api::{WatchScope, WatchSnapshot, WatchState, merge_event_id, timestamp};
 use chrono::{DateTime, Utc};
 use git_support::RepoIdentity;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -178,18 +177,14 @@ impl WatchEntry {
         true
     }
 
-    pub(super) fn repository_scan_capacity(&self) -> (HashSet<String>, usize, &'static str) {
-        let capacity = self.delivery.capacity();
-        let capacity_error = if capacity.seen_remaining <= capacity.pending_remaining {
+    pub(super) fn repository_scan_capacity(&self) -> (usize, &'static str) {
+        let (pending_remaining, seen_remaining) = self.delivery.remaining_capacity();
+        let capacity_error = if seen_remaining <= pending_remaining {
             "repository deduplication capacity reached"
         } else {
             "repository event backlog is full"
         };
-        (
-            capacity.seen_keys,
-            capacity.pending_remaining.min(capacity.seen_remaining),
-            capacity_error,
-        )
+        (pending_remaining.min(seen_remaining), capacity_error)
     }
 
     pub(super) fn record_repository_scan(

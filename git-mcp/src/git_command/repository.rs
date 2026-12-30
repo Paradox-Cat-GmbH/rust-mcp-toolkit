@@ -1,3 +1,5 @@
+use super::authorization::require_allowed_remote_with_config;
+use super::config::GitConfig;
 use super::{
     CherryPickRequest, RemoteDirection, checked_preflight_git_stdout, current_branch_name,
     is_full_object_id, parse_cherry_pick_request, parse_reset_request, read_git_config,
@@ -49,10 +51,12 @@ pub(crate) async fn require_clean_default_branch_for_pull(
 
     let remote_key = format!("branch.{branch}.remote");
     let remote_description = format!("{branch} branch remote");
-    let remote = read_git_config(cwd, &remote_key, &remote_description, timeout).await?;
+    let config = GitConfig::new(cwd, timeout);
+    let remote = read_git_config(&config, &remote_key, &remote_description).await?;
     // An argument-free `git pull` follows branch.<actual>.remote. Authorize
     // that exact configured remote rather than reusing the origin check.
-    require_allowed_remote(
+    require_allowed_remote_with_config(
+        &config,
         cwd,
         &remote,
         allowed_repos,

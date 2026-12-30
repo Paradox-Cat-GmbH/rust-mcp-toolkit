@@ -1,23 +1,45 @@
 use crate::{
-    model::{Dataset, Issue, Plan, Record, Status, Subject},
+    model::{Dataset, Issue, Plan, Record, Status, Subject, Topic},
     navigation, validation,
 };
 use chrono::NaiveDate;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+type TopicIndex<'a> = HashMap<(&'a str, &'a str), (&'a Topic, &'a str)>;
+
+fn build_topic_index(data: &Dataset) -> TopicIndex<'_> {
+    data.records
+        .iter()
+        .filter_map(|record| match &record.record {
+            Record::Topic(topic) => Some((
+                (topic.subject.as_str(), topic.id.as_str()),
+                (topic, record.path.as_str()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
 
 fn text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('`', "\\`")
-        .replace('\\', "\\\\")
-        .replace('|', "\\|")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace(['\r', '\n'], " ")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '`' => out.push_str("\\`"),
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
 }
+
 fn selected_plan(subject: &Subject) -> Option<&Plan> {
     subject
         .active_plan
@@ -25,7 +47,8 @@ fn selected_plan(subject: &Subject) -> Option<&Plan> {
         .and_then(|id| subject.plans.iter().find(|plan| &plan.id == id))
         .or_else(|| subject.plans.last())
 }
-pub(crate) fn topic_rows(data: &Dataset, subject: &Subject) -> Vec<Value> {
+
+fn topic_rows_indexed(topics: &TopicIndex<'_>, subject: &Subject) -> Vec<Value> {
     let active: BTreeSet<_> = selected_plan(subject)
         .into_iter()
         .flat_map(|p| &p.topics)
@@ -42,77 +65,115 @@ pub(crate) fn topic_rows(data: &Dataset, subject: &Subject) -> Vec<Value> {
             definitions.insert(topic.id.as_str(), topic);
         }
     }
-    definitions.into_values().map(|definition| {
-        let detail = data.records.iter().find_map(|record| match &record.record { Record::Topic(topic) if topic.id == definition.id && topic.subject == subject.id => Some(topic), _ => None });
-        json!({
-            "id": definition.id, "title": definition.title, "category": definition.category,
-            "objective": definition.objective, "prerequisites": definition.prerequisites,
-            "importance": definition.importance, "on_selected_plan": active.contains(definition.id.as_str()),
-            "completion": detail.map(|t| &t.completion),
-            "independent": detail.map(|t| &t.independent.status).unwrap_or(&Status::Unassessed),
-            "retention": detail.map(|t| &t.retention.status).unwrap_or(&Status::Unassessed),
-            "transfer": detail.map(|t| &t.transfer.status).unwrap_or(&Status::Unassessed),
-            "next_review": detail.and_then(|t| t.next_review).map(|d| d.to_string()),
-            "evidence": detail.map(|t| t.independent.evidence.iter().chain(&t.retention.evidence).chain(&t.transfer.evidence).collect::<BTreeSet<_>>()).unwrap_or_default(),
+    definitions
+        .into_values()
+        .map(|definition| {
+            let detail = topics
+                .get(&(subject.id.as_str(), definition.id.as_str()))
+                .map(|(topic, _)| *topic);
+            json!({
+                "id": definition.id, "title": definition.title, "category": definition.category,
+                "objective": definition.objective, "prerequisites": definition.prerequisites,
+                "importance": definition.importance, "on_selected_plan": active.contains(definition.id.as_str()),
+                "completion": detail.map(|t| &t.completion),
+                "independent": detail.map(|t| &t.independent.status).unwrap_or(&Status::Unassessed),
+                "retention": detail.map(|t| &t.retention.status).unwrap_or(&Status::Unassessed),
+                "transfer": detail.map(|t| &t.transfer.status).unwrap_or(&Status::Unassessed),
+                "next_review": detail.and_then(|t| t.next_review).map(|d| d.to_string()),
+                "evidence": detail.map(|t| t.independent.evidence.iter().chain(&t.retention.evidence).chain(&t.transfer.evidence).collect::<BTreeSet<_>>()).unwrap_or_default(),
+            })
         })
-    }).collect()
+        .collect()
 }
-pub(crate) fn summary(data: &Dataset, today: NaiveDate) -> Value {
+
+pub(crate) fn topic_rows(data: &Dataset, subject: &Subject) -> Vec<Value> {
+    topic_rows_indexed(&build_topic_index(data), subject)
+}
+
+fn summary_indexed(
+    data: &Dataset,
+    today: NaiveDate,
+    topics_index: &TopicIndex<'_>,
+    attempts: &validation::AttemptMap<'_>,
+) -> (Value, HashMap<String, Vec<Value>>) {
+    let today_text = today.to_string();
     let mut subjects = Vec::new();
+    let mut rows_by_subject = HashMap::new();
     for record in &data.records {
         if let Record::Subject(subject) = &record.record {
-            let topics = topic_rows(data, subject);
+            let topics = topic_rows_indexed(topics_index, subject);
             let current: Vec<_> = topics
                 .iter()
                 .filter(|t| t["on_selected_plan"] == true)
                 .collect();
-            subjects.push(json!({"id":subject.id,"title":subject.title,"active_plan":subject.active_plan,
-                "selected_plan":selected_plan(subject).map(|p| &p.id),"planned_topics":current.len(),
-                "independently_demonstrated":current.iter().filter(|t| t["independent"] == "demonstrated").count(),
-                "unassessed":current.iter().filter(|t| t["independent"] == "unassessed").count(),
-                "due_reviews":topics.iter().filter(|t| t["next_review"].as_str().is_some_and(|d| d <= today.to_string().as_str())).count(),
-                "overview":record.path,"ability":ability_summary(data, subject)}));
+            subjects.push(json!({
+                "id": subject.id,
+                "title": subject.title,
+                "active_plan": subject.active_plan,
+                "selected_plan": selected_plan(subject).map(|p| &p.id),
+                "planned_topics": current.len(),
+                "independently_demonstrated": current.iter().filter(|t| t["independent"] == "demonstrated").count(),
+                "unassessed": current.iter().filter(|t| t["independent"] == "unassessed").count(),
+                "due_reviews": topics.iter().filter(|t| t["next_review"].as_str().is_some_and(|d| d <= today_text.as_str())).count(),
+                "overview": record.path,
+                "ability": ability_summary(attempts, subject),
+            }));
+            rows_by_subject.insert(subject.id.clone(), topics);
         }
     }
-    json!({"as_of":today.to_string(),"subjects":subjects})
+    (
+        json!({"as_of": today_text, "subjects": subjects}),
+        rows_by_subject,
+    )
 }
-fn ability_summary(data: &Dataset, subject: &Subject) -> Value {
+
+pub(crate) fn summary(data: &Dataset, today: NaiveDate) -> Value {
+    let topics_index = build_topic_index(data);
+    let attempts = validation::attempts(&data.records);
+    summary_indexed(data, today, &topics_index, &attempts).0
+}
+
+fn ability_summary(attempts: &validation::AttemptMap<'_>, subject: &Subject) -> Value {
     let Some(review) = subject.current_ability() else {
         return Value::Null;
     };
-    let attempts = validation::attempts(&data.records);
     let measured: BTreeSet<_> = review
         .evidence
         .iter()
         .filter_map(|id| attempts.get(id.as_str()).map(|r| r.attempt.topic.as_str()))
         .collect();
     let total = selected_plan(subject).map_or(0, |p| p.topics.len());
-    json!({"level":review.level,"evaluated_on":review.evaluated_on.to_string(),"plan_revision":review.plan_revision,
-        "criteria":review.criteria,"rationale":review.rationale,"uncertainty":review.uncertainty,"evidence":review.evidence,
-        "assessed_topics":measured.len(),"planned_topics":total})
+    json!({
+        "level": review.level, "evaluated_on": review.evaluated_on.to_string(),
+        "plan_revision": review.plan_revision, "criteria": review.criteria,
+        "rationale": review.rationale, "uncertainty": review.uncertainty,
+        "evidence": review.evidence, "assessed_topics": measured.len(), "planned_topics": total
+    })
 }
-fn topic_label(data: &Dataset, subject: &Subject, id: &str, label: &str, from: &str) -> String {
-    match data
-        .records
-        .iter()
-        .find(|r| matches!(&r.record, Record::Topic(t) if t.subject == subject.id && t.id == id))
-    {
-        Some(record) => format!(
-            "[{}]({})",
-            text(label),
-            navigation::relative(from, &record.path)
-        ),
+
+fn topic_label(
+    topics: &TopicIndex<'_>,
+    subject: &Subject,
+    id: &str,
+    label: &str,
+    from: &str,
+) -> String {
+    match topics.get(&(subject.id.as_str(), id)) {
+        Some((_, path)) => format!("[{}]({})", text(label), navigation::relative(from, path)),
         None => text(label),
     }
 }
+
 pub(crate) fn due(data: &Dataset, today: NaiveDate) -> Vec<Value> {
+    let topics_index = build_topic_index(data);
+    let today_text = today.to_string();
     let mut rows = Vec::new();
     for record in &data.records {
         if let Record::Subject(subject) = &record.record {
-            for mut topic in topic_rows(data, subject) {
+            for mut topic in topic_rows_indexed(&topics_index, subject) {
                 if topic["next_review"]
                     .as_str()
-                    .is_some_and(|d| d <= today.to_string().as_str())
+                    .is_some_and(|d| d <= today_text.as_str())
                 {
                     topic["subject"] = json!(subject.id);
                     rows.push(topic);
@@ -128,6 +189,7 @@ pub(crate) fn due(data: &Dataset, today: NaiveDate) -> Vec<Value> {
     });
     rows
 }
+
 fn section(
     existing: Option<&[u8]>,
     path: &str,
@@ -168,11 +230,14 @@ fn section(
     )
     .into_bytes())
 }
+
 pub(crate) fn generate(
     data: &Dataset,
     today: NaiveDate,
 ) -> Result<BTreeMap<String, Vec<u8>>, Vec<Issue>> {
-    let inventory = summary(data, today);
+    let topics_index = build_topic_index(data);
+    let attempt_map = validation::attempts(&data.records);
+    let (inventory, rows_by_subject) = summary_indexed(data, today, &topics_index, &attempt_map);
     let mut expected = BTreeMap::new();
     let mut issues = Vec::new();
     let overall = overview_table(&inventory, today);
@@ -180,14 +245,24 @@ pub(crate) fn generate(
         "subjects/README.md".to_string(),
         ("Learning overview".to_string(), "OVERVIEW", overall),
     );
-    let attempt_map = validation::attempts(&data.records);
+    let today_text = today.to_string();
     for record in &data.records {
         if let Record::Subject(subject) = &record.record {
             let folder = record
                 .path
                 .strip_suffix("/overview.md")
                 .expect("validated subject layout");
-            let body = subject_progress(data, today, subject, &attempt_map, folder);
+            let subject_rows = &rows_by_subject[&subject.id];
+            let body = subject_progress(
+                data,
+                today,
+                &today_text,
+                subject,
+                subject_rows,
+                &topics_index,
+                &attempt_map,
+                folder,
+            );
             expected.insert(
                 format!("{folder}/progress.md"),
                 (format!("{} progress", subject.title), "PROGRESS", body),
@@ -273,10 +348,17 @@ fn overview_table(inventory: &Value, today: NaiveDate) -> String {
     overall
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "passes pre-indexed dataset projections to avoid redundant scans"
+)]
 fn subject_progress(
     data: &Dataset,
     today: NaiveDate,
+    today_text: &str,
     subject: &Subject,
+    rows: &[Value],
+    topics: &TopicIndex<'_>,
     attempt_map: &validation::AttemptMap<'_>,
     folder: &str,
 ) -> String {
@@ -291,27 +373,39 @@ fn subject_progress(
             "draft; not yet accepted"
         }
     );
-    body.push_str(&curriculum_table(data, subject, plan, &progress_path));
+    body.push_str(&curriculum_table(topics, subject, plan, &progress_path));
     body.push_str(&evidence_table(
-        data,
+        topics,
         subject,
+        rows,
         attempt_map,
         folder,
         &progress_path,
     ));
-    body.push_str(&review_table(data, today, subject, &progress_path));
-    body.push_str(&ability_report(data, subject, attempt_map, &progress_path));
+    body.push_str(&review_table(
+        topics,
+        today_text,
+        subject,
+        rows,
+        &progress_path,
+    ));
+    body.push_str(&ability_report(subject, attempt_map, &progress_path));
     body.push_str(&record_links(data, subject, &progress_path));
     body
 }
 
-fn curriculum_table(data: &Dataset, subject: &Subject, plan: &Plan, progress_path: &str) -> String {
+fn curriculum_table(
+    topics: &TopicIndex<'_>,
+    subject: &Subject,
+    plan: &Plan,
+    progress_path: &str,
+) -> String {
     let mut body = String::new();
     for topic in &plan.topics {
         body.push_str(&format!(
             "| {} | **{}** (`{}`): {} | {} | {} |\n",
             text(&topic.category.join(" → ")),
-            topic_label(data, subject, &topic.id, &topic.title, progress_path),
+            topic_label(topics, subject, &topic.id, &topic.title, progress_path),
             text(&topic.id),
             text(&topic.objective),
             text(&topic.prerequisites.join(", ")),
@@ -325,8 +419,9 @@ fn curriculum_table(data: &Dataset, subject: &Subject, plan: &Plan, progress_pat
 }
 
 fn evidence_table(
-    data: &Dataset,
+    topics: &TopicIndex<'_>,
     subject: &Subject,
+    rows: &[Value],
     attempt_map: &validation::AttemptMap<'_>,
     folder: &str,
     progress_path: &str,
@@ -334,7 +429,8 @@ fn evidence_table(
     let mut body = String::from(
         "\n## Evidence-backed progress\n\nMissing detail records mean unassessed, not failed. Provisional and demonstrated are local criterion-based judgments, not probabilities.\n\n| Topic | On selected plan | Completion | Independent | Retention | Transfer | Evidence |\n| --- | --- | --- | --- | --- | --- | --- |\n",
     );
-    for row in topic_rows(data, subject) {
+    let prefix = format!("{folder}/");
+    for row in rows {
         let evidence = row["evidence"]
             .as_array()
             .map(|ids| {
@@ -342,22 +438,17 @@ fn evidence_table(
                     .filter_map(|id| {
                         let id = id.as_str()?;
                         let attempt = attempt_map.get(id)?;
-                        let relative = attempt.path.strip_prefix(&format!("{folder}/"))?;
+                        let relative = attempt.path.strip_prefix(&prefix)?;
                         Some(format!("[{}]({relative})", text(id)))
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
             })
             .unwrap_or_default();
+        let id = row["id"].as_str().unwrap();
         body.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} |\n",
-            topic_label(
-                data,
-                subject,
-                row["id"].as_str().unwrap(),
-                row["id"].as_str().unwrap(),
-                progress_path
-            ),
+            topic_label(topics, subject, id, id, progress_path),
             row["on_selected_plan"],
             row["completion"].as_str().unwrap_or("unrecorded"),
             row["independent"].as_str().unwrap_or("unassessed"),
@@ -370,27 +461,30 @@ fn evidence_table(
 }
 
 fn review_table(
-    data: &Dataset,
-    today: NaiveDate,
+    topics: &TopicIndex<'_>,
+    today_text: &str,
     subject: &Subject,
+    rows: &[Value],
     progress_path: &str,
 ) -> String {
     let mut body = String::from(
         "\n## Reviews due\n\nReview dates are adjustable policy choices, not automatic authorization to start a session.\n\n| Topic | Due |\n| --- | --- |\n",
     );
-    for row in due(data, today)
+    let mut due_rows: Vec<&Value> = rows
         .iter()
-        .filter(|row| row["subject"] == subject.id)
-    {
+        .filter(|row| row["next_review"].as_str().is_some_and(|d| d <= today_text))
+        .collect();
+    due_rows.sort_by(|a, b| {
+        a["next_review"]
+            .as_str()
+            .cmp(&b["next_review"].as_str())
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    for row in due_rows {
+        let id = row["id"].as_str().unwrap();
         body.push_str(&format!(
             "| {} | {} |\n",
-            topic_label(
-                data,
-                subject,
-                row["id"].as_str().unwrap(),
-                row["id"].as_str().unwrap(),
-                progress_path
-            ),
+            topic_label(topics, subject, id, id, progress_path),
             row["next_review"].as_str().unwrap_or_default()
         ));
     }
@@ -398,7 +492,6 @@ fn review_table(
 }
 
 fn ability_report(
-    data: &Dataset,
     subject: &Subject,
     attempt_map: &validation::AttemptMap<'_>,
     progress_path: &str,
@@ -406,7 +499,7 @@ fn ability_report(
     let mut body = String::from(
         "\n## Measured ability\n\nAI-evaluated rubric level, separate from curriculum coverage and learner confidence. It describes cited assessment evidence, not a calibrated score, all-topic mastery, or a cross-subject ranking.\n\n",
     );
-    let ability = ability_summary(data, subject);
+    let ability = ability_summary(attempt_map, subject);
     if ability.is_null() {
         body.push_str("**Unassessed** for the accepted curriculum. No ability level is inferred from completion or from missing evidence.\n");
     } else {

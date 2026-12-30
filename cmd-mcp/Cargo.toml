@@ -5,8 +5,12 @@ edition = "2024"
 description = "Shared utilities for command-based MCP servers"
 license = "MIT"
 
+[features]
+rest = ["dep:reqwest"]
+
 [dependencies]
-rmcp = { workspace = true, features = ["default", "server", "transport-streamable-http-server"] }
+rmcp = { workspace = true, features = ["default", "server", "transport-io", "transport-streamable-http-server"] }
+reqwest = { version = "0.13.4", optional = true, default-features = false, features = ["rustls", "stream"] }
 tokio = { version = "1.53.3", features = ["process", "io-util", "net", "signal", "time"] }
 tokio-util = "0.7"
 axum = "0.8"

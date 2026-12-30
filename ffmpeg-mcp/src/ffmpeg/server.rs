@@ -5,12 +5,11 @@ use super::{
 use clap::Parser;
 use cmd_mcp::{
     COMMAND_TIMEOUT, CallTimer, CmdResult, parse_timeout_seconds, progress_reporter, run_cmd,
-    serialize_execution_for_mode, serve_http,
+    serialize_execution_for_mode, serve_mcp,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServiceExt, tool};
+use rmcp::{RoleServer, tool};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -140,11 +139,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
 
     eprintln!("ffmpeg_mcp: starting MCP server");
 
-    if let Some(bind_addr) = cli.bind {
-        validate_bind_addr(&bind_addr)?;
-        serve_http(&bind_addr, "ffmpeg_mcp", move || Ok(server.clone())).await?;
-    } else {
-        server.serve(stdio()).await?.waiting().await?;
+    if let Some(bind_addr) = &cli.bind {
+        validate_bind_addr(bind_addr)?;
     }
-    Ok(())
+    serve_mcp(cli.bind, "ffmpeg_mcp", server).await
 }

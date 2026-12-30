@@ -1,6 +1,7 @@
 //! Shared construction and argument resolution for read-only REST tools.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rmcp::model::Tool;
 use serde_json::{Map, Value, json};
@@ -136,10 +137,16 @@ pub struct ResolvedRestGet {
     pub query: BTreeMap<String, String>,
 }
 
-/// A deterministic catalog of REST endpoint tools.
+#[derive(Debug, Default)]
+struct RestToolRegistryInner {
+    entries: BTreeMap<String, RestToolEntry>,
+    tools: Vec<Tool>,
+}
+
+/// A deterministic catalog of REST endpoint tools. Cheap to clone across sessions.
 #[derive(Clone, Debug, Default)]
 pub struct RestToolRegistry {
-    entries: BTreeMap<String, RestToolEntry>,
+    inner: Arc<RestToolRegistryInner>,
 }
 
 impl RestToolRegistry {
@@ -159,30 +166,30 @@ impl RestToolRegistry {
             let entry = build_entry(name.clone(), spec);
             entries.insert(name, entry);
         }
-        Self { entries }
+        let tools = entries.values().map(|entry| entry.tool.clone()).collect();
+        Self {
+            inner: Arc::new(RestToolRegistryInner { entries, tools }),
+        }
     }
 
     pub fn list_tools(&self) -> Vec<Tool> {
-        self.entries
-            .values()
-            .map(|entry| entry.tool.clone())
-            .collect()
+        self.inner.tools.clone()
     }
 
     pub fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.entries.get(name).map(|entry| entry.tool.clone())
+        self.inner.entries.get(name).map(|entry| entry.tool.clone())
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.entries.contains_key(name)
+        self.inner.entries.contains_key(name)
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.inner.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.inner.entries.is_empty()
     }
 
     pub fn resolve_call(
@@ -191,6 +198,7 @@ impl RestToolRegistry {
         arguments: Option<&Map<String, Value>>,
     ) -> Result<(&RestToolEntry, ResolvedRestGet), String> {
         let entry = self
+            .inner
             .entries
             .get(name)
             .ok_or_else(|| format!("Unknown tool: {name}"))?;

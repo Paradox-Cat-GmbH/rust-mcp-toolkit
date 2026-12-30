@@ -37,19 +37,19 @@ tool arguments, and ambiguity reporting.
 - **WHEN** an identity is parsed from input such as `GitHub.Com/Owner/Repo`
 - **THEN** the resulting canonical representation is `github.com/owner/repo`
 - **Implementation:** [`parse_repo_identity`](../../git-support/src/lib.rs)
-- **Tests:** [`enterprise_reads_require_host_authorization`](../../github-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`enterprise_reads_require_host_authorization`](../../github-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GITS-001-b) Different hosts never collide
 - **WHEN** two identities differ only in host (`gitlab.example.com/owner/repo` versus `github.com/owner/repo`)
 - **THEN** they compare unequal even though the owner and repo segments match
 - **Implementation:** [`RepoIdentity`](../../git-support/src/lib.rs)
-- **Tests:** [`host_aware_write_authorization_uses_full_identity`](../../github-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`host_aware_write_authorization_uses_full_identity`](../../github-mcp/tests/integration/e2e_stdio.rs)
 
 #### Scenario: (GITS-001-c) Display renders the canonical form
 - **WHEN** a normalized identity is rendered as text
 - **THEN** it renders exactly as `host/owner/repo` in ASCII lowercase
 - **Implementation:** [`Display for RepoIdentity`](../../git-support/src/lib.rs)
-- **Tests:** [`enterprise_reads_require_host_authorization`](../../github-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`enterprise_reads_require_host_authorization`](../../github-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: GITS-002 Allow-list parsing
 `parse_allow_list` MUST parse CLI `--allow-repo` values. `OWNER/REPO` defaults to
@@ -69,13 +69,13 @@ server with the canonical `invalid --allow-repo value: <value>` error.
 - **WHEN** the value `Owner/Repo` is parsed
 - **THEN** it normalizes to the identity `github.com/owner/repo`
 - **Implementation:** [`parse_allow_list`](../../git-support/src/lib.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs) (the shorthand `example/rm-mcp-repo` authorizes its matching GitHub origin)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs) (the shorthand `example/rm-mcp-repo` authorizes its matching GitHub origin)
 
 #### Scenario: (GITS-002-b) URL forms preserve the host
 - **WHEN** values such as `https://github.com/owner/repo.git`, `git@github.com:owner/repo.git`, `ssh://git@github.com/owner/repo.git`, or `github.com/owner/repo` are parsed
 - **THEN** each normalizes to the identical canonical identity `github.com/owner/repo`
 - **Implementation:** [`parse_allow_list`](../../git-support/src/lib.rs)
-- **Tests:** [`github_repository_url_authority_boundaries_fail_closed`](../../github-mcp/tests/e2e_stdio.rs) (the credentialed HTTPS authority case retains the authorized host at the production MCP boundary)
+- **Tests:** [`github_repository_url_authority_boundaries_fail_closed`](../../github-mcp/tests/integration/e2e_stdio.rs) (the credentialed HTTPS authority case retains the authorized host at the production MCP boundary)
 
 #### Scenario: (GITS-002-c) Explicit enterprise hosts are preserved
 - **WHEN** values such as `git@gitlab.example.com:team/project.git` or `ghe.example.com/Owner/Repo` are parsed
@@ -87,19 +87,19 @@ server with the canonical `invalid --allow-repo value: <value>` error.
 - **WHEN** values such as ``, `owner`, `a/b/c/d`, `/repo`, or `owner/` are parsed
 - **THEN** parsing returns `None` and the consuming server fails startup
 - **Implementation:** [`parse_allow_list`](../../git-support/src/lib.rs), [`normalize_allowed_repos`](../../git-support/src/lib.rs)
-- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/e2e.rs) (one malformed value causes startup failure; the test checks the diagnostic prefix, not its complete canonical value, and does not cover the full malformed-input matrix)
+- **Tests:** [`real_rm_mcp_request_gate_fails_closed`](../../rm-mcp/tests/integration/e2e.rs) (one malformed value causes startup failure; the test checks the diagnostic prefix, not its complete canonical value, and does not cover the full malformed-input matrix)
 
 #### Scenario: (GITS-002-e) The allow list normalizes at startup
 - **WHEN** the consuming server starts with one or more `--allow-repo` values
 - **THEN** every value is normalized through `parse_allow_list` into identities, and the first malformed value fails startup with the canonical `invalid --allow-repo value: <value>` error
 - **Implementation:** [`normalize_allowed_repos`](../../git-support/src/lib.rs)
-- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/e2e_stash_apply.rs), [`real_git_mcp_reports_canonical_malformed_allow_repo_value`](../../git-mcp/tests/e2e_stash_apply.rs) (asserts valid repeated values and one exact malformed value; multiple-invalid first-error ordering is not exercised)
+- **Tests:** [`real_git_mcp_pulls_clean_main_before_branch_setup`](../../git-mcp/tests/integration/e2e_stash_apply.rs), [`real_git_mcp_reports_canonical_malformed_allow_repo_value`](../../git-mcp/tests/integration/e2e_stash_apply.rs) (asserts valid repeated values and one exact malformed value; multiple-invalid first-error ordering is not exercised)
 
 #### Scenario: (GITS-002-f) URL allow-list boundaries fail closed
 - **WHEN** a URL-shaped `--allow-repo` value places `@` in the path or contains a query, fragment, dot segment, or percent-escaped path component
 - **THEN** parsing returns `None` instead of authorizing a host-looking suffix, and a consuming server rejects the value at startup or repository targeting
 - **Implementation:** [`parse_allow_list`](../../git-support/src/lib.rs), [`normalize_allowed_repos`](../../git-support/src/lib.rs)
-- **Tests:** [`github_repository_url_authority_boundaries_fail_closed`](../../github-mcp/tests/e2e_stdio.rs)
+- **Tests:** [`github_repository_url_authority_boundaries_fail_closed`](../../github-mcp/tests/integration/e2e_stdio.rs)
 
 ### Requirement: GITS-003 Explicit-host remote or origin parsing
 `parse_origin` parses configured remote/origin URLs. Unlike allow-list CLI
@@ -123,7 +123,7 @@ github-mcp choice, not a property of this parser.)
 - **WHEN** origins such as `git@github.com:owner/repo`, `ssh://git@github.com/owner/repo.git`, or `https://user@github.com/owner/repo.git/` are parsed
 - **THEN** each parses to its explicit host identity with `.git` and trailing `/` stripped
 - **Implementation:** [`parse_origin`](../../git-support/src/lib.rs)
-- **Tests:** [`real_git_mcp_accepts_supported_origin_url_forms_through_write_gate`](../../git-mcp/tests/e2e_stash_apply.rs), [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_git_mcp_accepts_supported_origin_url_forms_through_write_gate`](../../git-mcp/tests/integration/e2e_stash_apply.rs), [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs)
 
 #### Scenario: (GITS-003-b) Hostless and local-path origins are rejected
 - **WHEN** origins such as `owner/repo`, `github.com/owner/repo`, `/abs/path/to/repo`, `../relative/repo`, or `file:///abs/path/to/repo` are parsed
@@ -141,7 +141,7 @@ github-mcp choice, not a property of this parser.)
 - **WHEN** a supported origin URL has `userinfo@host` in its authority, or has a raw `@` in its path, query/fragment syntax, a percent escape, a backslash, a dot segment, or an empty path segment
 - **THEN** valid authority userinfo leaves the actual host identity unchanged, while path `@` and ambiguous URL syntax are rejected rather than authorizing a host-shaped path suffix or normalizing the path
 - **Implementation:** [`parse_origin`](../../git-support/src/lib.rs)
-- **Tests:** [`real_git_mcp_rejects_url_authority_spoofs_before_transfer`](../../git-mcp/tests/e2e_rebase_lease.rs), [`authorization_ignores_git_overrides_and_redacts_origins`](../../spec-mcp/tests/safe_io.rs), [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/e2e.rs)
+- **Tests:** [`real_git_mcp_rejects_url_authority_spoofs_before_transfer`](../../git-mcp/tests/e2e_rebase_lease.rs), [`authorization_ignores_git_overrides_and_redacts_origins`](../../spec-mcp/tests/safe_io.rs), [`real_rm_mcp_rejects_credential_bearing_origins_without_disclosure`](../../rm-mcp/tests/integration/e2e.rs)
 
 ### Requirement: GITS-004 Single-owner limitation
 Exactly one owner segment is supported: `HOST/OWNER/REPO` (and the equivalent
@@ -154,7 +154,7 @@ owner path.
 - **WHEN** a value with exactly host, owner, and repo segments is parsed
 - **THEN** it produces a valid identity
 - **Implementation:** [`parse_repo_identity`](../../git-support/src/lib.rs)
-- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/e2e.rs) (the configured HTTPS origin has one owner segment)
+- **Tests:** [`real_rm_mcp_removes_contents_in_the_request_directory`](../../rm-mcp/tests/integration/e2e.rs) (the configured HTTPS origin has one owner segment)
 
 #### Scenario: (GITS-004-b) Nested subgroup paths are rejected
 - **WHEN** a value with more than three segments such as `github.com/owner/repo/extra` is parsed
