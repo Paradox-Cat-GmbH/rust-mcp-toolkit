@@ -50,7 +50,7 @@ discovery; capability specs are the behavioral contracts.
 | `cargo-mcp` | Bounded Cargo build, check, and test commands | [cargo](specs/cargo/spec.md) | [README](cargo-mcp/README.md) |
 | `gradlew-mcp` | Project-local Gradle wrapper with default restrictions and a narrow task blocklist | [gradlew](specs/gradlew/spec.md) | [README](gradlew-mcp/README.md) |
 | `android-mcp` | Literal Android tooling and profiler entrypoint forwarding | [android-mcp](specs/android-mcp/spec.md) | [README](android-mcp/README.md) |
-| `blender-mcp` | Unrestricted literal Blender CLI forwarding | [blender](specs/blender/spec.md) | [README](blender-mcp/README.md) |
+| `blender-mcp` | Literal Blender CLI forwarding with Blender-scoped Python filtering and working-directory path checks | [blender](specs/blender/spec.md) | [README](blender-mcp/README.md) |
 | `rm-mcp` | Filesystem removal with two-phase approval | [rm-mcp](specs/rm-mcp/spec.md) | [README](rm-mcp/README.md) |
 | `ffmpeg-mcp` | FFmpeg conversion with startup-root path validation and fixed arguments | [ffmpeg](specs/ffmpeg/spec.md) | [README](ffmpeg-mcp/README.md) |
 | `spec-mcp` | Specification discovery, task selection, and validation | [spec-mcp](specs/spec-mcp/spec.md) | [README](spec-mcp/README.md) |
@@ -310,6 +310,7 @@ for a catalog-only server (and requires OpenCode `execute` permission):
       },
       "blender-mcp": {
         "type": "local",
+        // Optional: --timeout-seconds SECONDS, --bind HOST:PORT (loopback only).
         "command": ["blender-mcp"],
         "codemode": false
       },
